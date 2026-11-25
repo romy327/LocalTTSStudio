@@ -5,6 +5,7 @@ import { generatePiper, loadPiper } from './piper.js';
 import { loadMalayalam } from './malayalam.js';
 import { generateNinada, loadNinada } from './ninada.js';
 import './style.css';
+import logoUrl from './Logo.png';
 
 const voices = [
   { id: 'bf_emma', name: 'Emma', accent: 'British English', kind: 'Female', featured: true },
@@ -53,7 +54,7 @@ const app = document.querySelector('#app');
 app.innerHTML = `
   <div class="shell">
     <header class="topbar">
-      <a class="brand" href="#" aria-label="Local TTS Studio home"><span class="brand-mark">◖</span><span>LOCAL<span class="brand-light">TTS</span></span></a>
+      <a class="brand" href="#" aria-label="Local TTS Studio home"><img class="brand-logo" src="${logoUrl}" alt="" width="48" height="48" /><span>LOCAL<span class="brand-light">TTS</span> STUDIO</span></a>
       <div class="local-pill"><span class="pulse"></span> ON-DEVICE SYNTHESIS</div>
     </header>
     <main>

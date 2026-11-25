@@ -8,11 +8,15 @@ Turn text into speech and save it as a WAV file. Speech is generated in your bro
 
 1. Install Node.js 20 or newer.
 2. On Windows, double-click `Start-LocalTTSStudio.bat`. Keep the launcher window open while using the studio.
-3. If the browser does not open automatically, visit [Local TTS Studio](http://localhost:5173).
+3. If the browser does not open automatically, open the **Local** address printed in the launcher window. The studio starts at port 5173 when available and tries the next port if it is busy.
 
 You’ll need internet access for the initial setup and the first use of each model or voice. The first download may take a few minutes.
 
 To start from a terminal, open the project folder and run `npm install` followed by `npm run dev`. Open the local address printed in the terminal.
+
+### Add a Windows desktop shortcut
+
+Double-click `Create-DesktopShortcut.bat` once. Then double-click **Local TTS Studio** on your desktop to start the app. If you move the project folder, run the shortcut creator again from its new location.
 
 ## Generate and save a recording
 
