@@ -2,6 +2,8 @@
 
 Turn text into speech and save it as a WAV file. Speech is generated in your browser on this computer, without an account or API key.
 
+[Get started](#start-the-studio) · [Choose a voice](#pick-a-model) · [Adjust delivery](#adjust-the-delivery) · [Make a batch](#generate-multiple-clips) · [Troubleshoot](#troubleshooting)
+
 ## Start the studio
 
 1. Install Node.js 20 or newer.
@@ -10,31 +12,51 @@ Turn text into speech and save it as a WAV file. Speech is generated in your bro
 
 You’ll need internet access for the initial setup and the first use of each model or voice. The first download may take a few minutes.
 
+To start from a terminal, open the project folder and run `npm install` followed by `npm run dev`. Open the local address printed in the terminal.
+
 ## Generate and save a recording
 
-1. Select **Single take** and type or paste your script.
+1. Select **Single take** and replace the sample script with your text. The editor accepts up to 5,000 characters.
 2. Choose a **Model** and **Voice**. For Supertonic 2, open **Advanced voice controls** and select the language.
 3. Set the **Speed** if the model supports it, then click **Generate speech**.
-4. Listen in the audio player and click **Download WAV**. In Chrome or Edge, you can use **Choose output folder** to save directly to a folder you select.
+4. Listen in the audio player and click **Download WAV**. To change the delivery, adjust the controls and generate a new take.
+
+In Chrome or Edge, click **Choose output folder** and grant write access to save exports to that folder. Otherwise, exports use your browser’s regular download behavior.
 
 ## Pick a model
 
-| Model | Voices and languages |
+| Model menu | Voices and languages | WAV sample rate |
+| --- | --- | --- |
+| **Kokoro 82M** | 28 British and American English voices, including Emma, the default. | 24 kHz |
+| **Piper British English** | Alan, Alba, Aru, Jenny Dioco, Northern English, and Southern English. | 22.05 kHz, or 16 kHz for Southern English |
+| **Supertonic 2** | 10 voices. Select English, Korean, Spanish, Portuguese, or French under **Advanced voice controls**. | 44.1 kHz |
+| **Malayalam**, **Tamil**, or **Hindi** | Each offers **Ninada Female**, **Ninada Male**, and **Original MMS voice**. | 24 kHz for Ninada, 16 kHz for MMS |
+
+### Generate Malayalam, Tamil, or Hindi speech
+
+Choose the language in **Model**, select **Ninada Female** or **Ninada Male** in **Voice**, and paste text in that language’s script. These short lines are ready to try.
+
+| Language | Sample text |
 | --- | --- |
-| **Kokoro 82M** | 28 British and American English voices, including Emma, the default. |
-| **Piper British English** | Alan, Alba, Aru, Jenny Dioco, Northern English, and Southern English. |
-| **Supertonic 2** | 10 voices with support for English, Korean, Spanish, Portuguese, and French. |
-| **Malayalam, Tamil, or Hindi · MMS** | One voice per language at a fixed speaking pace. Enter text in the selected language’s script. |
+| Malayalam | നമസ്കാരം. ഇന്ന് നല്ല ദിവസമാണ്. |
+| Tamil | வணக்கம். இன்று நல்ல நாள். |
+| Hindi | नमस्ते। आज एक अच्छा दिन है। |
+
+Start at **1.00×** speed and generate a take. Open **Advanced voice controls** to adjust voice variation or rhythm variation. You can also choose **Original MMS voice** for the original sound at its fixed pace.
 
 ## Adjust the delivery
 
-Open **Advanced voice controls** to fine-tune a take.
+Set **Speed** in the main controls. Open **Advanced voice controls** for the other settings.
 
-- **Extra sentence pause** adds silence between sentences.
-- **Voice presence** boosts frequencies that help speech stand out.
-- **Normalize peak level** sets the loudest point of each recording to −1 dBFS.
-- **Voice variation** and **Rhythm variation** are available in Piper. Lower them for more consistent takes and steadier syllable timing.
-- **Synthesis steps** are available in Supertonic 2. More steps can improve quality and take longer to generate.
+| Control | Where it’s available | What it changes |
+| --- | --- | --- |
+| **Speed** | Kokoro, Piper, and Ninada at 0.75–1.25×. Supertonic 2 at 0.80–1.20×. | Overall speaking pace. Start at 1.00×. |
+| **Voice variation** | Piper and Ninada | Lower it from the 100% default for more consistent delivery between takes. |
+| **Rhythm variation** | Piper and Ninada | Lower it from the 100% default for steadier syllable timing. |
+| **Synthesis steps** | Supertonic 2 | Higher values can improve quality and take longer to generate. Start with the default of 5. |
+| **Extra sentence pause** | All voices | Adds up to 1 second of silence between sentences within a recording. |
+| **Voice presence** | All voices | Boosts upper midrange frequencies to help speech stand out. Start at 0 dB. |
+| **Normalize peak level** | All voices | Adjusts the loudest point of each recording to −1 dBFS. |
 
 ## Generate multiple clips
 
@@ -45,14 +67,20 @@ DH001 | Guardian, the Archive is under attack.
 DH002 | Prepare your Hoverboard.
 ```
 
-Click **Generate batch**. Two or more clips are saved as a ZIP of WAV files. A batch with one clip opens in the audio player, where you can click **Download WAV**.
+Choose the model, voice, and controls for the whole batch, then click **Generate batch**. Leave off the filename and vertical bar to get a name such as `line-01.wav`. Use a different name for each clip.
 
-## If you get stuck
+Two or more clips are saved as a ZIP of WAV files. A batch with one clip opens in the audio player, where you can click **Download WAV**.
+
+## Troubleshooting
 
 - **The studio won’t open.** Check that the launcher window is still open and use the address it shows.
-- **A model or voice won’t load.** Check your internet connection and try generating again.
+- **A model or voice won’t load.** Check the status message under the Generate button. If this is the first use of the voice, check your internet connection and try again.
+- **The language sounds wrong.** Check the selected model and use the sample text above to test it. For Supertonic 2, check the language under **Advanced voice controls**.
+- **Speed is disabled.** The **Original MMS voice** has a fixed pace. Choose a Ninada voice for speed and variation controls.
 - **Choose output folder is unavailable.** Use the regular download in your browser.
 
 ## Model licenses
 
 Kokoro weights use Apache 2.0, Supertonic 2 uses OpenRAIL, and Meta’s MMS weights use CC BY-NC 4.0. Piper provides license and dataset details in each voice’s model card. [Kokoro](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) · [Supertonic 2](https://huggingface.co/onnx-community/Supertonic-TTS-2-ONNX) · [Piper British English](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_GB) · [MMS Malayalam](https://huggingface.co/facebook/mms-tts-mal) · [MMS Tamil](https://huggingface.co/facebook/mms-tts-tam) · [MMS Hindi](https://huggingface.co/facebook/mms-tts-hin)
+
+Ninada weights use CC BY 4.0. [Ninada model card and attribution](https://huggingface.co/gnumanth/ninada)

@@ -3,6 +3,7 @@ import { pipeline } from '@huggingface/transformers';
 import JSZip from 'jszip';
 import { generatePiper, loadPiper } from './piper.js';
 import { loadMalayalam } from './malayalam.js';
+import { generateNinada, loadNinada } from './ninada.js';
 import './style.css';
 
 const voices = [
@@ -85,8 +86,8 @@ app.innerHTML = `
               <option value="kokoro">Kokoro 82M</option>
               <option value="piper">Piper British English</option>
               <option value="supertonic">Supertonic 2</option>
-              <optgroup label="Indic languages · MMS">
-                ${Object.entries(indicModels).map(([locale, { name }]) => `<option value="${locale}">${name} · MMS</option>`).join('')}
+              <optgroup label="Indic languages">
+                ${Object.entries(indicModels).map(([locale, { name }]) => `<option value="${locale}">${name}</option>`).join('')}
               </optgroup>
             </select><span class="select-chevron" aria-hidden="true">⌄</span></div>
             <div id="model-caption" class="control-caption"></div>
@@ -158,7 +159,7 @@ app.innerHTML = `
 
       <section class="footnote"><span class="lock-icon">⌑</span><span>Models and voices download from Hugging Face on first use. Speech is synthesized in your browser.</span></section>
     </main>
-    <footer><span>LOCAL TTS STUDIO</span><span>Kokoro · Piper · Supertonic · MMS</span></footer>
+    <footer><span>LOCAL TTS STUDIO</span><span>Kokoro · Piper · Supertonic · Ninada · MMS</span></footer>
   </div>`;
 
 const $ = (selector) => document.querySelector(selector);
@@ -178,14 +179,21 @@ const speedInput = $('#speed');
 function getVoiceCatalog(model) {
   if (model === 'supertonic') return supertonicVoices;
   if (model === 'piper') return piperVoices;
-  if (indicModels[model]) return [{ id: 'default', name: 'Default voice', accent: indicModels[model].name }];
+  if (indicModels[model]) {
+    const accent = indicModels[model].name;
+    return [
+      { id: 'female', name: 'Ninada Female', accent },
+      { id: 'male', name: 'Ninada Male', accent },
+      { id: 'default', name: 'Original MMS voice', accent },
+    ];
+  }
   return voices;
 }
 
 function getSampleRate(model, voice) {
   if (model === 'supertonic') return 44100;
   if (model === 'piper') return piperVoices.find((item) => item.id === voice).sampleRate;
-  return indicModels[model] ? 16000 : 24000;
+  return indicModels[model] && voice === 'default' ? 16000 : 24000;
 }
 
 function updateVoiceCaption() {
@@ -193,12 +201,19 @@ function updateVoiceCaption() {
   const voice = getVoiceCatalog(model).find((item) => item.id === voiceSelect.value);
   $('#voice-caption').textContent = [voice.accent, voice.kind].filter(Boolean).join(' · ');
   $('#output-format').textContent = `WAV · ${getSampleRate(model, voice.id) / 1000} kHz`;
+  const isMms = Boolean(indicModels[model] && voice.id === 'default');
+  const hasVariation = model === 'piper' || Boolean(indicModels[model] && !isMms);
+  $('#variation-block').classList.toggle('hidden', !hasVariation);
+  $('#rhythm-block').classList.toggle('hidden', !hasVariation);
+  speedInput.disabled = isMms;
+  $('#speed-caption').innerHTML = isMms ? 'This voice uses a fixed speaking pace.' : '<span>Slower</span><span>Faster</span>';
+  speedInput.dispatchEvent(new Event('input'));
+  if (isMms) $('#speed-value').textContent = 'Fixed';
 }
 
 function updateModelControls() {
   const model = modelSelect.value;
   const isSupertonic = model === 'supertonic';
-  const isPiper = model === 'piper';
   const indic = indicModels[model];
   const catalog = getVoiceCatalog(model);
   const description = { supertonic: 'Five languages', piper: 'British English', kokoro: 'British and American English' };
@@ -207,18 +222,12 @@ function updateModelControls() {
     voice.id,
   )));
   voiceSelect.value = selectedVoices[model] ?? catalog[0].id;
-  updateVoiceCaption();
   $('#model-caption').textContent = indic ? `Enter text in ${indic.name}` : `${description[model]} · ${catalog.length} voices`;
   $('#language-block').classList.toggle('hidden', !isSupertonic);
   $('#quality-block').classList.toggle('hidden', !isSupertonic);
-  $('#variation-block').classList.toggle('hidden', !isPiper);
-  $('#rhythm-block').classList.toggle('hidden', !isPiper);
   speedInput.min = isSupertonic ? '0.80' : '0.75';
   speedInput.max = isSupertonic ? '1.20' : '1.25';
-  speedInput.disabled = Boolean(indic);
-  $('#speed-caption').innerHTML = indic ? 'This model uses a fixed speaking pace.' : '<span>Slower</span><span>Faster</span>';
-  speedInput.dispatchEvent(new Event('input'));
-  if (indic) $('#speed-value').textContent = 'Fixed';
+  updateVoiceCaption();
 }
 
 function updateCount() {
@@ -288,20 +297,26 @@ async function loadModel({ model, voice }) {
     progressBar.style.width = '12%';
     return loadPiper(voice);
   }
-  if (engines.has(model)) return engines.get(model);
   const indic = indicModels[model];
-  const name = indic ? `${indic.name} MMS` : (model === 'supertonic' ? 'Supertonic 2' : 'Kokoro 82M');
+  const isNinada = indic && voice !== 'default';
+  const key = indic ? `${model}:${voice}` : model;
+  if (engines.has(key)) return engines.get(key);
+  const name = indic ? `${indic.name} ${isNinada ? `Ninada ${voice}` : 'MMS'}` : (model === 'supertonic' ? 'Supertonic 2' : 'Kokoro 82M');
   setStatus(`Loading ${name}. The first download may take a few minutes…`);
   progressBar.style.width = '12%';
   let engine;
   if (indic) {
-    for (const locale of Object.keys(indicModels)) {
-      if (engines.has(locale)) {
-        await engines.get(locale).dispose();
-        engines.delete(locale);
+    for (const [loadedKey, loadedEngine] of engines) {
+      if (loadedKey.includes(':')) {
+        await loadedEngine.dispose();
+        engines.delete(loadedKey);
       }
     }
-    engine = model === 'ml' ? await loadMalayalam() : await pipeline('text-to-speech', indic.id, { device: 'wasm', dtype: indic.dtype });
+    if (isNinada) {
+      engine = await loadNinada(model, voice);
+    } else {
+      engine = model === 'ml' ? await loadMalayalam() : await pipeline('text-to-speech', indic.id, { device: 'wasm', dtype: indic.dtype });
+    }
   } else if (model === 'supertonic') {
     engine = await pipeline('text-to-speech', supertonicId, { device: 'wasm', dtype: 'fp32' });
   } else {
@@ -316,7 +331,7 @@ async function loadModel({ model, voice }) {
     }
     engine ??= await KokoroTTS.from_pretrained(kokoroId, { dtype: 'q8', device: 'wasm' });
   }
-  engines.set(model, engine);
+  engines.set(key, engine);
   return engine;
 }
 
@@ -366,7 +381,7 @@ async function synthesize(text, engine, settings) {
       if (supertonic) {
         audio = await engine(`<${language}>${chunk}</${language}>`, { speaker_embeddings: embedding, num_inference_steps: quality, speed });
       } else if (indic) {
-        audio = await engine(chunk);
+        audio = voice === 'default' ? await engine(chunk) : await generateNinada(chunk, engine, settings);
       } else if (model === 'piper') {
         audio = await generatePiper(chunk, engine, settings);
       } else {
