@@ -1,5 +1,8 @@
 import { KokoroTTS } from 'kokoro-js';
+import { pipeline } from '@huggingface/transformers';
 import JSZip from 'jszip';
+import { generatePiper, loadPiper } from './piper.js';
+import { loadMalayalam } from './malayalam.js';
 import './style.css';
 
 const voices = [
@@ -15,9 +18,35 @@ const voices = [
   { id: 'af_bella', name: 'Bella', accent: 'American English', kind: 'Female' },
   { id: 'af_sarah', name: 'Sarah', accent: 'American English', kind: 'Female' },
   { id: 'am_michael', name: 'Michael', accent: 'American English', kind: 'Male' },
+  ...['Alloy', 'Aoede', 'Jessica', 'Kore', 'Nicole', 'Nova', 'River', 'Sky'].map((name) => ({
+    id: `af_${name.toLowerCase()}`, name, accent: 'American English', kind: 'Female',
+  })),
+  ...['Adam', 'Echo', 'Eric', 'Fenrir', 'Liam', 'Onyx', 'Puck', 'Santa'].map((name) => ({
+    id: `am_${name.toLowerCase()}`, name, accent: 'American English', kind: 'Male',
+  })),
 ];
 
-const state = { tts: null, loading: false, busy: false, mode: 'single', outputDir: null, currentUrl: null };
+const supertonicVoices = ['F1', 'F2', 'F3', 'F4', 'F5', 'M1', 'M2', 'M3', 'M4', 'M5'].map((id) => ({
+  id, name: id, accent: 'Multilingual', kind: id.startsWith('F') ? 'Female' : 'Male',
+}));
+const supertonicId = 'onnx-community/Supertonic-TTS-2-ONNX';
+const piperVoices = [
+  ['alan-medium', 'Alan', 'Male', 22050],
+  ['alba-medium', 'Alba', 'Female', 22050],
+  ['aru-medium', 'Aru', '', 22050],
+  ['jenny_dioco-medium', 'Jenny Dioco', 'Female', 22050],
+  ['northern_english_male-medium', 'Northern English', 'Male', 22050],
+  ['southern_english_female-low', 'Southern English', 'Female', 16000],
+].map(([id, name, kind, sampleRate]) => ({ id: `en_GB-${id}`, name, kind, sampleRate, accent: 'British English' }));
+const indicModels = {
+  ml: { name: 'Malayalam' },
+  ta: { name: 'Tamil', id: 'payam1394/traxlate-mms-tts-tam', dtype: 'q8' },
+  hi: { name: 'Hindi', id: 'Xenova/mms-tts-hin', dtype: 'q8' },
+};
+const engines = new Map();
+const speakerEmbeddings = new Map();
+const selectedVoices = { kokoro: 'bf_emma', supertonic: 'F1', piper: piperVoices[0].id };
+const state = { busy: false, mode: 'single', outputDir: null, currentUrl: null };
 const app = document.querySelector('#app');
 
 app.innerHTML = `
@@ -50,6 +79,18 @@ app.innerHTML = `
         <div id="batch-help" class="batch-help hidden"><strong>Batch format</strong><span>One recording per line. Add a filename or cue ID before a vertical bar.</span><code>DH001 | Guardian, the Archive is under attack.</code></div>
 
         <div class="controls">
+          <div class="control-block">
+            <label for="model">MODEL</label>
+            <div class="select-wrap"><select id="model">
+              <option value="kokoro">Kokoro 82M</option>
+              <option value="piper">Piper British English</option>
+              <option value="supertonic">Supertonic 2</option>
+              <optgroup label="Indic languages · MMS">
+                ${Object.entries(indicModels).map(([locale, { name }]) => `<option value="${locale}">${name} · MMS</option>`).join('')}
+              </optgroup>
+            </select><span class="select-chevron" aria-hidden="true">⌄</span></div>
+            <div id="model-caption" class="control-caption"></div>
+          </div>
           <div class="control-block voice-block">
             <label for="voice">VOICE</label>
             <div class="select-wrap"><span class="voice-dot">●</span><select id="voice"></select><span class="select-chevron">⌄</span></div>
@@ -57,21 +98,57 @@ app.innerHTML = `
           </div>
           <div class="control-block speed-block">
             <div class="label-line"><label for="speed">SPEED</label><span id="speed-value" class="value-chip">1.00×</span></div>
-            <input id="speed" type="range" min="0.75" max="1.25" step="0.05" value="1" />
-            <div class="range-labels"><span>Slower</span><span>Faster</span></div>
+            <input id="speed" type="range" min="0.75" max="1.25" step="0.05" value="1" aria-describedby="speed-caption" />
+            <div id="speed-caption" class="range-labels"><span>Slower</span><span>Faster</span></div>
           </div>
           <div class="control-block format-block">
             <label>OUTPUT</label>
-            <div class="format-value"><span class="wave-icon">♫</span> WAV · 24 kHz</div>
+            <div class="format-value"><span class="wave-icon">♫</span><span id="output-format">WAV · 24 kHz</span></div>
             <div class="control-caption">Uncompressed mono audio</div>
           </div>
         </div>
+
+        <details class="advanced">
+          <summary>Advanced voice controls</summary>
+          <div class="advanced-grid">
+            <div class="control-block hidden" id="language-block">
+              <label for="language">LANGUAGE</label>
+              <div class="select-wrap"><select id="language"><option value="en">English</option><option value="ko">Korean</option><option value="es">Spanish</option><option value="pt">Portuguese</option><option value="fr">French</option></select><span class="select-chevron" aria-hidden="true">⌄</span></div>
+            </div>
+            <div class="control-block hidden" id="quality-block">
+              <div class="label-line"><label for="quality">SYNTHESIS STEPS</label><output id="quality-value" class="value-chip" for="quality">5</output></div>
+              <input id="quality" type="range" min="1" max="20" step="1" value="5" aria-describedby="quality-caption" />
+              <div id="quality-caption" class="control-caption">Higher values take longer and can improve audio quality.</div>
+            </div>
+            <div class="control-block hidden" id="variation-block">
+              <div class="label-line"><label for="variation">VOICE VARIATION</label><output id="variation-value" class="value-chip" for="variation">100%</output></div>
+              <input id="variation" type="range" min="0" max="150" step="5" value="100" aria-describedby="variation-caption" />
+              <div id="variation-caption" class="control-caption">Lower values reduce variation between takes.</div>
+            </div>
+            <div class="control-block hidden" id="rhythm-block">
+              <div class="label-line"><label for="rhythm">RHYTHM VARIATION</label><output id="rhythm-value" class="value-chip" for="rhythm">100%</output></div>
+              <input id="rhythm" type="range" min="0" max="150" step="5" value="100" aria-describedby="rhythm-caption" />
+              <div id="rhythm-caption" class="control-caption">Lower values make syllable timing more consistent.</div>
+            </div>
+            <div class="control-block">
+              <div class="label-line"><label for="pause">EXTRA SENTENCE PAUSE</label><output id="pause-value" class="value-chip" for="pause">0 ms</output></div>
+              <input id="pause" type="range" min="0" max="1000" step="50" value="0" aria-describedby="pause-caption" />
+              <div id="pause-caption" class="control-caption">Adds silence between sentences within each take.</div>
+            </div>
+            <div class="control-block">
+              <div class="label-line"><label for="presence">VOICE PRESENCE</label><output id="presence-value" class="value-chip" for="presence">0 dB</output></div>
+              <input id="presence" type="range" min="0" max="9" step="1" value="0" aria-describedby="presence-caption" />
+              <div id="presence-caption" class="control-caption">Boosts upper midrange frequencies for clearer speech.</div>
+            </div>
+            <label class="toggle-control"><input id="normalize" type="checkbox" /><span>Normalize peak level<span class="control-caption">Sets each recording’s peak to −1 dBFS.</span></span></label>
+          </div>
+        </details>
 
         <div class="action-row">
           <button id="choose-folder" class="folder-button"><span>▣</span><span id="folder-label">Choose output folder</span></button>
           <button id="generate" class="generate-button"><span class="generate-icon">✦</span><span id="generate-label">Generate speech</span><span class="button-arrow">↗</span></button>
         </div>
-        <div id="progress-area" class="progress-area hidden"><div class="progress-track"><div id="progress-bar"></div></div><div id="status-line">Preparing the speech model…</div></div>
+        <div id="progress-area" class="progress-area hidden"><div class="progress-track"><div id="progress-bar"></div></div><div id="status-line" role="status">Preparing the speech model…</div></div>
       </section>
 
       <section id="result" class="result-card hidden">
@@ -79,9 +156,9 @@ app.innerHTML = `
         <audio id="player" controls></audio>
       </section>
 
-      <section class="footnote"><span class="lock-icon">⌑</span><span>Speech is synthesized in your browser. The model downloads once from Hugging Face, then stays cached for later sessions.</span></section>
+      <section class="footnote"><span class="lock-icon">⌑</span><span>Models and voices download from Hugging Face on first use. Speech is synthesized in your browser.</span></section>
     </main>
-    <footer><span>LOCAL TTS STUDIO</span><span>Powered by Kokoro · Open weights</span></footer>
+    <footer><span>LOCAL TTS STUDIO</span><span>Kokoro · Piper · Supertonic · MMS</span></footer>
   </div>`;
 
 const $ = (selector) => document.querySelector(selector);
@@ -95,14 +172,54 @@ const result = $('#result');
 const player = $('#player');
 const downloadButton = $('#download');
 const voiceSelect = $('#voice');
+const modelSelect = $('#model');
+const speedInput = $('#speed');
 
-for (const voice of voices) {
-  const option = document.createElement('option');
-  option.value = voice.id;
-  option.textContent = `${voice.name} · ${voice.accent}${voice.featured ? ' · Recommended' : ''}`;
-  voiceSelect.append(option);
+function getVoiceCatalog(model) {
+  if (model === 'supertonic') return supertonicVoices;
+  if (model === 'piper') return piperVoices;
+  if (indicModels[model]) return [{ id: 'default', name: 'Default voice', accent: indicModels[model].name }];
+  return voices;
 }
-voiceSelect.value = 'bf_emma';
+
+function getSampleRate(model, voice) {
+  if (model === 'supertonic') return 44100;
+  if (model === 'piper') return piperVoices.find((item) => item.id === voice).sampleRate;
+  return indicModels[model] ? 16000 : 24000;
+}
+
+function updateVoiceCaption() {
+  const model = modelSelect.value;
+  const voice = getVoiceCatalog(model).find((item) => item.id === voiceSelect.value);
+  $('#voice-caption').textContent = [voice.accent, voice.kind].filter(Boolean).join(' · ');
+  $('#output-format').textContent = `WAV · ${getSampleRate(model, voice.id) / 1000} kHz`;
+}
+
+function updateModelControls() {
+  const model = modelSelect.value;
+  const isSupertonic = model === 'supertonic';
+  const isPiper = model === 'piper';
+  const indic = indicModels[model];
+  const catalog = getVoiceCatalog(model);
+  const description = { supertonic: 'Five languages', piper: 'British English', kokoro: 'British and American English' };
+  voiceSelect.replaceChildren(...catalog.map((voice) => new Option(
+    [voice.name, isSupertonic ? voice.kind : (model === 'kokoro' ? voice.accent : ''), voice.featured ? 'Recommended' : ''].filter(Boolean).join(' · '),
+    voice.id,
+  )));
+  voiceSelect.value = selectedVoices[model] ?? catalog[0].id;
+  updateVoiceCaption();
+  $('#model-caption').textContent = indic ? `Enter text in ${indic.name}` : `${description[model]} · ${catalog.length} voices`;
+  $('#language-block').classList.toggle('hidden', !isSupertonic);
+  $('#quality-block').classList.toggle('hidden', !isSupertonic);
+  $('#variation-block').classList.toggle('hidden', !isPiper);
+  $('#rhythm-block').classList.toggle('hidden', !isPiper);
+  speedInput.min = isSupertonic ? '0.80' : '0.75';
+  speedInput.max = isSupertonic ? '1.20' : '1.25';
+  speedInput.disabled = Boolean(indic);
+  $('#speed-caption').innerHTML = indic ? 'This model uses a fixed speaking pace.' : '<span>Slower</span><span>Faster</span>';
+  speedInput.dispatchEvent(new Event('input'));
+  if (indic) $('#speed-value').textContent = 'Fixed';
+}
 
 function updateCount() {
   const count = textArea.value.length;
@@ -126,11 +243,24 @@ document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click',
 }));
 
 $('#clear-text').addEventListener('click', () => { textArea.value = ''; updateCount(); textArea.focus(); });
-$('#speed').addEventListener('input', (event) => { $('#speed-value').textContent = `${Number(event.target.value).toFixed(2)}×`; });
+for (const [id, format] of Object.entries({
+  speed: (value) => `${Number(value).toFixed(2)}×`,
+  variation: (value) => `${value}%`,
+  rhythm: (value) => `${value}%`,
+  quality: (value) => value,
+  pause: (value) => `${value} ms`,
+  presence: (value) => `${value} dB`,
+})) {
+  $(`#${id}`).addEventListener('input', (event) => {
+    $(`#${id}-value`).textContent = format(event.target.value);
+  });
+}
+modelSelect.addEventListener('change', updateModelControls);
 voiceSelect.addEventListener('change', () => {
-  const voice = voices.find((item) => item.id === voiceSelect.value);
-  $('#voice-caption').textContent = `${voice.accent} · ${voice.kind}`;
+  selectedVoices[modelSelect.value] = voiceSelect.value;
+  updateVoiceCaption();
 });
+updateModelControls();
 
 $('#choose-folder').addEventListener('click', async () => {
   if (!window.showDirectoryPicker) {
@@ -152,31 +282,135 @@ function setStatus(message, kind = '') {
   statusLine.dataset.kind = kind;
 }
 
-async function loadModel() {
-  if (state.tts) return state.tts;
-  if (state.loading) throw new Error('The model is already loading.');
-  state.loading = true;
-  progressArea.classList.remove('hidden');
-  setStatus('Loading the speech model. The first download may take a few minutes…');
+async function loadModel({ model, voice }) {
+  if (model === 'piper') {
+    setStatus('Preparing the Piper voice. The first download may take a few minutes…');
+    progressBar.style.width = '12%';
+    return loadPiper(voice);
+  }
+  if (engines.has(model)) return engines.get(model);
+  const indic = indicModels[model];
+  const name = indic ? `${indic.name} MMS` : (model === 'supertonic' ? 'Supertonic 2' : 'Kokoro 82M');
+  setStatus(`Loading ${name}. The first download may take a few minutes…`);
   progressBar.style.width = '12%';
-  try {
-    const modelId = 'onnx-community/Kokoro-82M-v1.0-ONNX';
+  let engine;
+  if (indic) {
+    for (const locale of Object.keys(indicModels)) {
+      if (engines.has(locale)) {
+        await engines.get(locale).dispose();
+        engines.delete(locale);
+      }
+    }
+    engine = model === 'ml' ? await loadMalayalam() : await pipeline('text-to-speech', indic.id, { device: 'wasm', dtype: indic.dtype });
+  } else if (model === 'supertonic') {
+    engine = await pipeline('text-to-speech', supertonicId, { device: 'wasm', dtype: 'fp32' });
+  } else {
+    const kokoroId = 'onnx-community/Kokoro-82M-v1.0-ONNX';
     if (navigator.gpu) {
       try {
         setStatus('Preparing the model for your graphics processor…');
-        state.tts = await KokoroTTS.from_pretrained(modelId, { dtype: 'fp32', device: 'webgpu' });
-      } catch (gpuError) {
+        engine = await KokoroTTS.from_pretrained(kokoroId, { dtype: 'fp32', device: 'webgpu' });
+      } catch {
         setStatus('Using the compatible CPU mode instead…', 'warning');
-        state.tts = await KokoroTTS.from_pretrained(modelId, { dtype: 'q8', device: 'wasm' });
       }
-    } else {
-      state.tts = await KokoroTTS.from_pretrained(modelId, { dtype: 'q8', device: 'wasm' });
     }
-    progressBar.style.width = '100%';
-    return state.tts;
-  } finally {
-    state.loading = false;
+    engine ??= await KokoroTTS.from_pretrained(kokoroId, { dtype: 'q8', device: 'wasm' });
   }
+  engines.set(model, engine);
+  return engine;
+}
+
+async function getSpeakerEmbedding(voice) {
+  if (!speakerEmbeddings.has(voice)) {
+    const response = await fetch(`https://huggingface.co/${supertonicId}/resolve/main/voices/${voice}.bin`);
+    if (!response.ok) throw new Error(`Could not download Supertonic voice ${voice} (HTTP ${response.status}).`);
+    speakerEmbeddings.set(voice, new Float32Array(await response.arrayBuffer()));
+  }
+  return speakerEmbeddings.get(voice);
+}
+
+function splitLongText(text, language) {
+  const limit = 240;
+  const words = new Intl.Segmenter(language, { granularity: 'word' }).segment(text);
+  const chunks = [];
+  let chunk = '';
+  for (const { segment } of words) {
+    for (const piece of segment.length > limit ? segment.match(/.{1,240}/gsu) : [segment]) {
+      if (chunk.length + piece.length > limit && chunk.trim()) {
+        chunks.push(chunk.trim());
+        chunk = '';
+      }
+      chunk += piece;
+    }
+  }
+  if (chunk.trim()) chunks.push(chunk.trim());
+  return chunks;
+}
+
+async function synthesize(text, engine, settings) {
+  const { model, voice, speed, language, quality, pause } = settings;
+  const supertonic = model === 'supertonic';
+  const indic = indicModels[model];
+  const sampleRate = getSampleRate(model, voice);
+  const sentences = pause
+    ? Array.from(new Intl.Segmenter(language, { granularity: 'sentence' }).segment(text), ({ segment }) => segment.trim()).filter(Boolean)
+    : [text];
+  const parts = [];
+  let length = 0;
+  const pauseSamples = Math.round(sampleRate * pause / 1000);
+  const embedding = supertonic ? await getSpeakerEmbedding(voice) : null;
+  for (const sentence of sentences) {
+    const chunks = model === 'kokoro' ? [sentence] : splitLongText(sentence, language);
+    for (const chunk of chunks) {
+      let audio;
+      if (supertonic) {
+        audio = await engine(`<${language}>${chunk}</${language}>`, { speaker_embeddings: embedding, num_inference_steps: quality, speed });
+      } else if (indic) {
+        audio = await engine(chunk);
+      } else if (model === 'piper') {
+        audio = await generatePiper(chunk, engine, settings);
+      } else {
+        audio = await engine.generate(chunk, { voice, speed });
+      }
+      const samples = getAudioData(audio);
+      parts.push({ samples, offset: length });
+      length += samples.length;
+    }
+    length += pauseSamples;
+  }
+  const audio = new Float32Array(length - pauseSamples);
+  for (const { samples, offset } of parts) audio.set(samples, offset);
+  return { audio, sampling_rate: sampleRate };
+}
+
+async function processAudio(output, { presence, normalize }) {
+  const { audio, sampling_rate: sampleRate } = output;
+  let samples = audio;
+  if (presence && samples.length) {
+    const context = new OfflineAudioContext(1, samples.length, sampleRate);
+    const source = context.createBufferSource();
+    source.buffer = context.createBuffer(1, samples.length, sampleRate);
+    source.buffer.copyToChannel(samples, 0);
+    const filter = context.createBiquadFilter();
+    filter.type = 'peaking';
+    filter.frequency.value = 3000;
+    filter.Q.value = 0.8;
+    filter.gain.value = presence;
+    source.connect(filter);
+    filter.connect(context.destination);
+    source.start();
+    samples = (await context.startRendering()).getChannelData(0);
+  }
+  if (presence || normalize) {
+    let peak = 0;
+    for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+    const target = 10 ** (-1 / 20);
+    if (peak > 0 && (normalize || peak > target)) {
+      const gain = target / peak;
+      samples = samples.map((sample) => sample * gain);
+    }
+  }
+  return { audio: samples, sampling_rate: sampleRate };
 }
 
 function getAudioData(output) {
@@ -257,17 +491,29 @@ generateButton.addEventListener('click', async () => {
   generateButton.disabled = true;
   progressArea.classList.remove('hidden');
   result.classList.add('hidden');
+  const model = modelSelect.value;
+  const settings = {
+    model,
+    voice: voiceSelect.value,
+    speed: Number(speedInput.value),
+    language: model === 'supertonic' ? $('#language').value : indicModels[model] ? model : 'en',
+    variation: Number($('#variation').value) / 100,
+    rhythm: Number($('#rhythm').value) / 100,
+    quality: Number($('#quality').value),
+    pause: Number($('#pause').value),
+    presence: Number($('#presence').value),
+    normalize: $('#normalize').checked,
+  };
   try {
-    const tts = await loadModel();
-    const voice = voiceSelect.value;
-    const speed = Number($('#speed').value);
+    const tts = await loadModel(settings);
     const clips = [];
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
       setStatus(`Generating ${index + 1} of ${items.length}: ${item.name}…`);
       progressBar.style.width = `${Math.round(15 + ((index + 1) / items.length) * 85)}%`;
-      const generated = await tts.generate(item.text, { voice, speed });
-      clips.push({ name: `${item.name}.wav`, blob: toWavBlob(generated) });
+      const generated = await synthesize(item.text, tts, settings);
+      const processed = await processAudio(generated, settings);
+      clips.push({ name: `${item.name}.wav`, blob: toWavBlob(processed) });
     }
     if (clips.length === 1) {
       showSingle(clips[0].blob, clips[0].name);
