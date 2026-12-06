@@ -74,11 +74,15 @@ app.innerHTML = `
         </div>
         <div class="text-wrap">
           <label class="sr-only" for="script">Text to speak</label>
-          <textarea id="script" maxlength="5000" placeholder="Type or paste the words you want to hear…">Guardian, the Client Information Maze Archive is under attack. Recover ten policies across three levels. Prepare your Hoverboard. Launch the mission.</textarea>
+          <textarea id="script" maxlength="5000" placeholder="Type or paste the words you want to hear…">Welcome to Local TTS Studio. Ready to hear what your voice can do?
+
+First, take a breath… then let the words flow. Now pick up the pace — a little quicker, a little brighter!
+
+And the best part? You can make every line sound like your own. Let's get started!</textarea>
           <div class="text-footer"><span id="input-hint">One recording will be generated from this text.</span><button id="clear-text" class="text-button">Clear text</button></div>
         </div>
 
-        <div id="batch-help" class="batch-help hidden"><strong>Batch format</strong><span>One recording per line. Add a filename or cue ID before a vertical bar.</span><code>DH001 | Guardian, the Archive is under attack.</code></div>
+        <div id="batch-help" class="batch-help hidden"><strong>Batch format</strong><span>One recording per line. Add a filename or cue ID before a vertical bar.</span><code>INTRO | Welcome to Local TTS Studio.</code></div>
 
         <div class="controls">
           <div class="control-block">

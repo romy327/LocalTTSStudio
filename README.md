@@ -52,6 +52,8 @@ Start at **1.00×** speed and generate a take. Open **Advanced voice controls** 
 
 Set **Speed** in the main controls. Open **Advanced voice controls** for the other settings.
 
+Try the prefilled English voice-over in **Single take**. It uses commas, an ellipsis, a dash, questions, and exclamations to cue different phrasing. Each voice interprets punctuation differently. To compare delivery, generate one take at **1.00×**, then adjust **Speed** or **Extra sentence pause** and generate again. With Piper or Ninada, you can also adjust **Voice variation** and **Rhythm variation**.
+
 | Control | Where it’s available | What it changes |
 | --- | --- | --- |
 | **Speed** | Kokoro, Piper, and Ninada at 0.75–1.25×. Supertonic 2 at 0.80–1.20×. | Overall speaking pace. Start at 1.00×. |
