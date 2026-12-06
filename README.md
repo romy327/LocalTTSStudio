@@ -85,9 +85,24 @@ DH001 | Guardian, the Archive is under attack.
 DH002 | Prepare your Hoverboard.
 ```
 
-Choose the model, voice, and controls for the whole batch, then click **Generate batch**. Leave off the filename and vertical bar to get a name such as `line-01.wav`. Use a different name for each clip.
+1. Choose the model and default voice. The **Batch review** panel lists the lines from your script.
+2. Override the voice, speed, or sentence pause on individual lines as needed. Voice choices come from the selected model. Empty fields use the studio settings.
+3. Click **Generate batch** to generate missing clips and lines with edited settings. Use **Regenerate line** to redo one take.
+4. Play each clip and check **Approved** when it is ready. Click **Export approved ZIP** to save those clips.
 
-Two or more clips are saved as a ZIP of WAV files. A batch with one clip opens in the audio player, where you can click **Download WAV**.
+Leave off the filename and vertical bar to get a name such as `line-01.wav`. The export adds a suffix if two approved files would have the same name. Changing a line’s settings clears its approval until you generate and approve a new take.
+
+## Pronunciation, projects, and WAV export
+
+- Open **Pronunciation dictionary** and enter one replacement per line, such as `TTS = tee tee ess`. Replacements match whole words or phrases regardless of case and apply during generation. The editor keeps your original spelling.
+- Use **Save project** to download a JSON file containing the script, mode, active voice, controls, dictionary, and batch overrides. Use **Open project** to resume. Save WAV or ZIP files separately to keep generated audio.
+- Under **Advanced voice controls**, choose **WAV sample rate** for consistent exports across voices. Enable **Trim leading and trailing silence** to shorten quiet edges. Internal timed pauses stay in place. Set these before generating the clips you intend to export.
+
+## Local voice acting evaluation
+
+Chatterbox Turbo is an English candidate for native vocal events such as laughter and sighs. Resemble AI’s browser demo documents that its Transformers.js port lacks support for those tags, so the browser port would not meet that requirement in this studio. A native local runtime is the candidate for a listening comparison. [Official browser implementation](https://github.com/resemble-ai/transformersjs-chatterbox-demo) · [Native ONNX model card](https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX)
+
+For a comparison, use the same line and intended delivery in both engines. Check whether the target emotion is clear, whether the words stay intelligible, and whether timing is consistent across three takes. Evaluate British English, Malayalam, Tamil, and Hindi separately. Chatterbox Turbo covers English only.
 
 ## Troubleshooting
 

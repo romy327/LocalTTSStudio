@@ -58,6 +58,57 @@
   margin-top: 8px;
 }
 
+.project-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.batch-row {
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+}
+
+.batch-row audio[hidden] {
+  display: none;
+}
+
+.batch-script {
+  overflow-wrap: anywhere;
+}
+
+.batch-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: 12px;
+}
+
+.batch-options label {
+  display: grid;
+  gap: 4px;
+  color: #aab4c8;
+  font-size: 12px;
+}
+
+.batch-options input, .batch-options select {
+  padding: 6px 8px;
+  color: #edf1f9;
+  background: var(--panel2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.dictionary-label {
+  display: block;
+  padding: 0 15px;
+}
+
+#dictionary {
+  min-height: 88px;
+}
+
 input[type=range]:disabled {
   opacity: .5;
   cursor: default;

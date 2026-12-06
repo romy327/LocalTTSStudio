@@ -5,6 +5,7 @@ import { generatePiper, loadPiper } from './piper.js';
 import { loadMalayalam } from './malayalam.js';
 import { generateNinada, loadNinada } from './ninada.js';
 import './style.css';
+import { prepareExport, pronunciationRules } from './production.js';
 import logoUrl from './Logo.png';
 
 const voices = [
@@ -71,6 +72,11 @@ app.innerHTML = `
             <button class="tab" data-mode="batch" role="tab" aria-selected="false">Batch lines</button>
           </div>
           <span id="char-count" class="muted">0 characters</span>
+        </div>
+        <div class="project-actions">
+          <button type="button" id="save-project" class="text-button">Save project</button>
+          <button type="button" id="open-project" class="text-button">Open project</button>
+          <input id="project-file" type="file" accept=".json,application/json" hidden />
         </div>
         <div class="text-wrap">
           <label class="sr-only" for="script">Text to speak</label>
@@ -148,7 +154,17 @@ And the best part? You can make every line sound like your own. Let's get starte
               <div id="presence-caption" class="control-caption">Boosts upper midrange frequencies for clearer speech.</div>
             </div>
             <label class="toggle-control"><input id="normalize" type="checkbox" /><span>Normalize peak level<span class="control-caption">Sets each recording’s peak to −1 dBFS.</span></span></label>
+            <div class="control-block">
+              <label for="export-rate">WAV SAMPLE RATE</label>
+              <div class="select-wrap"><select id="export-rate"><option value="0">Voice default</option><option value="16000">16 kHz</option><option value="24000">24 kHz</option><option value="44100">44.1 kHz</option><option value="48000">48 kHz</option></select></div>
+            </div>
+            <label class="toggle-control"><input id="trim-silence" type="checkbox" /><span>Trim leading and trailing silence</span></label>
           </div>
+        </details>
+        <details class="advanced">
+          <summary>Pronunciation dictionary</summary>
+          <label for="dictionary" class="control-caption dictionary-label">One replacement per line. Example: TTS = tee tee ess</label>
+          <textarea id="dictionary" maxlength="10000" rows="3" spellcheck="false"></textarea>
         </details>
 
         <div class="action-row">
@@ -156,6 +172,12 @@ And the best part? You can make every line sound like your own. Let's get starte
           <button id="generate" class="generate-button"><span class="generate-icon">✦</span><span id="generate-label">Generate speech</span><span class="button-arrow">↗</span></button>
         </div>
         <div id="progress-area" class="progress-area hidden"><div class="progress-track"><div id="progress-bar"></div></div><div id="status-line" role="status">Preparing the speech model…</div></div>
+      </section>
+
+      <section id="batch-review" class="result-card hidden">
+        <div class="result-top"><h2>Batch review</h2><button type="button" id="export-approved" class="download-button" disabled>Export approved ZIP</button></div>
+        <p class="control-caption">Generate missing clips, or regenerate one line after editing its voice, speed, or pauses.</p>
+        <div id="batch-rows"></div>
       </section>
 
       <section id="result" class="result-card hidden">
@@ -233,7 +255,7 @@ function updateVoiceCaption() {
   const model = modelSelect.value;
   const voice = getVoiceCatalog(model).find((item) => item.id === voiceSelect.value);
   $('#voice-caption').textContent = [voice.accent, voice.kind].filter(Boolean).join(' · ');
-  $('#output-format').textContent = `WAV · ${getSampleRate(model, voice.id) / 1000} kHz`;
+  $('#output-format').textContent = `WAV · ${(Number($('#export-rate').value) || getSampleRate(model, voice.id)) / 1000} kHz`;
   const isMms = Boolean(indicModels[model] && voice.id === 'default');
   const hasVariation = model === 'piper' || Boolean(indicModels[model] && !isMms);
   $('#variation-block').classList.toggle('hidden', !hasVariation);
@@ -268,9 +290,13 @@ function updateCount() {
   $('#char-count').textContent = `${count.toLocaleString()} character${count === 1 ? '' : 's'}`;
 }
 updateCount();
-textArea.addEventListener('input', updateCount);
+textArea.addEventListener('input', () => {
+  updateCount();
+  if (state.mode === 'batch' && !state.busy) refreshBatch();
+});
 
 document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => {
+  if (state.busy) return;
   state.mode = tab.dataset.mode;
   document.querySelectorAll('.tab').forEach((item) => {
     const active = item === tab;
@@ -282,9 +308,16 @@ document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click',
   $('#input-hint').textContent = batch ? 'Each non-empty line becomes its own audio clip.' : 'One recording will be generated from this text.';
   generateLabel.textContent = batch ? 'Generate batch' : 'Generate speech';
   updateCount();
+  refreshBatch();
 }));
 
-$('#clear-text').addEventListener('click', () => { textArea.value = ''; updateCount(); textArea.focus(); });
+$('#clear-text').addEventListener('click', () => {
+  if (state.busy) return;
+  textArea.value = '';
+  updateCount();
+  refreshBatch();
+  textArea.focus();
+});
 for (const [id, format] of Object.entries({
   speed: (value) => `${Number(value).toFixed(2)}×`,
   variation: (value) => `${value}%`,
@@ -303,6 +336,7 @@ voiceSelect.addEventListener('change', () => {
   updateVoiceCaption();
 });
 updateModelControls();
+$('#export-rate').addEventListener('change', updateVoiceCaption);
 
 $('#choose-folder').addEventListener('click', async () => {
   if (!window.showDirectoryPicker) {
@@ -564,19 +598,9 @@ function showSingle(blob, label, settings) {
   result.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
-generateButton.addEventListener('click', async () => {
-  if (state.busy) return;
-  const items = state.mode === 'batch' ? parseLines() : [{ name: 'speech', text: textArea.value.trim() }];
-  if (!items.length || !items[0].text) {
-    setStatus('Add some text to speak first.', 'warning');
-    progressArea.classList.remove('hidden');
-    return;
-  }
-  state.busy = true;
-  generateButton.disabled = true;
-  progressArea.classList.remove('hidden');
+function readSettings() {
   const model = modelSelect.value;
-  const settings = {
+  return {
     model,
     voice: voiceSelect.value,
     speed: Number(speedInput.value),
@@ -587,38 +611,252 @@ generateButton.addEventListener('click', async () => {
     pause: Number($('#pause').value),
     presence: Number($('#presence').value),
     normalize: $('#normalize').checked,
+    exportRate: Number($('#export-rate').value),
+    trim: $('#trim-silence').checked,
   };
+}
+
+let batchRows = [];
+
+function keyedBatchLines() {
+  const occurrences = new Map();
+  return parseLines().map((line) => {
+    const identity = JSON.stringify([line.name, line.text]);
+    const count = occurrences.get(identity) ?? 0;
+    occurrences.set(identity, count + 1);
+    return { ...line, key: JSON.stringify([identity, count]) };
+  });
+}
+
+function refreshBatch() {
+  const active = state.mode === 'batch';
+  $('#batch-review').classList.toggle('hidden', !active);
+  if (!active) return;
+  const oldRows = new Map(batchRows.map((row) => [row.key, row]));
+  batchRows = keyedBatchLines().map((line) => {
+    const existing = oldRows.get(line.key);
+    oldRows.delete(line.key);
+    return existing ?? { ...line, overrides: {} };
+  });
+  for (const row of oldRows.values()) if (row.url) URL.revokeObjectURL(row.url);
+  renderBatch();
+}
+
+function renderBatch() {
+  const model = modelSelect.value;
+  const catalog = getVoiceCatalog(model);
+  $('#export-approved').disabled = state.busy || !batchRows.some((row) => row.approved);
+  $('#batch-rows').replaceChildren(...batchRows.map((row) => {
+    const card = document.createElement('article');
+    card.className = 'batch-row';
+    card.innerHTML = `<strong></strong><p class="batch-script"></p>
+      <div class="batch-options"><label>Voice <select><option value="">Use studio voice</option></select></label>
+      <label>Speed <input type="number" step="0.05" placeholder="Default"></label>
+      <label>Sentence pause (ms) <input type="number" min="0" max="1000" step="1" placeholder="Default"></label></div>
+      <audio aria-label="Batch clip" controls hidden></audio>
+      <div class="take-actions"><label><input type="checkbox"> Approved</label><button type="button" class="folder-button">Generate line</button></div>`;
+    card.querySelector('strong').textContent = row.name;
+    card.querySelector('.batch-script').textContent = row.text;
+    const voice = card.querySelector('select');
+    voice.append(...catalog.map((option) => new Option(option.name, option.id)));
+    voice.value = catalog.some(({ id }) => id === row.overrides.voice) ? row.overrides.voice : '';
+    const [speed, pause, approve] = card.querySelectorAll('input');
+    speed.min = model === 'supertonic' ? '0.8' : '0.75';
+    speed.max = model === 'supertonic' ? '1.2' : '1.25';
+    speed.value = row.overrides.speed ?? '';
+    pause.value = row.overrides.pause ?? '';
+    const updateSpeed = () => { speed.disabled = state.busy || (voice.value || voiceSelect.value) === 'default'; };
+    updateSpeed();
+    for (const [key, field] of [['voice', voice], ['speed', speed], ['pause', pause]]) {
+      field.addEventListener('change', () => {
+        if (!field.checkValidity()) { field.reportValidity(); return; }
+        row.overrides[key] = field.value === '' ? undefined : key === 'voice' ? field.value : field.valueAsNumber;
+        row.dirty = Boolean(row.blob);
+        row.approved = false;
+        approve.checked = false;
+        approve.disabled = true;
+        $('#export-approved').disabled = !batchRows.some((item) => item.approved);
+        updateSpeed();
+      });
+    }
+    voice.disabled = pause.disabled = state.busy;
+    approve.checked = Boolean(row.approved);
+    approve.disabled = state.busy || !row.blob || row.dirty;
+    approve.addEventListener('change', () => {
+      row.approved = approve.checked;
+      $('#export-approved').disabled = !batchRows.some((item) => item.approved);
+    });
+    const player = card.querySelector('audio');
+    if (row.url) {
+      player.src = row.url;
+      player.hidden = false;
+    }
+    const button = card.querySelector('button');
+    button.disabled = state.busy;
+    if (row.blob) button.textContent = 'Regenerate line';
+    button.addEventListener('click', () => generateTakes([row], true));
+    return card;
+  }));
+}
+
+function setBusy(busy) {
+  state.busy = busy;
+  generateButton.disabled = busy;
+  textArea.readOnly = busy;
+  $('#open-project').disabled = busy;
+  if (state.mode === 'batch') renderBatch();
+}
+
+async function generateTakes(items, batch) {
+  if (state.busy) return;
+  progressArea.classList.remove('hidden');
+  if (!items.length || !items[0].text) {
+    setStatus(batch && batchRows.length ? 'All lines have clips. Use Regenerate line for a retake.' : 'Add some text to speak first.', 'warning');
+    return;
+  }
+  const base = readSettings();
+  setBusy(true);
   try {
-    const scripts = items.map(({ text }) => parsePauses(text));
-    const tts = await loadModel(settings);
-    const clips = [];
+    const pronounce = pronunciationRules($('#dictionary').value);
+    const scripts = items.map(({ text }) => parsePauses(text).map((part) => typeof part === 'string' ? pronounce(part) : part));
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
+      const settings = { ...base, ...Object.fromEntries(Object.entries(item.overrides ?? {}).filter(([, value]) => value !== undefined)) };
+      if (!getVoiceCatalog(base.model).some(({ id }) => id === settings.voice)) settings.voice = base.voice;
+      if (settings.voice === 'default') settings.speed = 1;
+      const maxSpeed = base.model === 'supertonic' ? 1.2 : 1.25;
+      settings.speed = Math.max(base.model === 'supertonic' ? 0.8 : 0.75, Math.min(maxSpeed, settings.speed));
+      const tts = await loadModel(settings);
       setStatus(`Generating ${index + 1} of ${items.length}: ${item.name}…`);
       progressBar.style.width = `${Math.round(15 + ((index + 1) / items.length) * 85)}%`;
       const generated = await synthesizeWithPauses(scripts[index], tts, settings);
       const processed = await processAudio(generated, settings);
-      clips.push({ name: `${item.name}.wav`, blob: toWavBlob(processed) });
+      const blob = toWavBlob(await prepareExport(processed, settings));
+      if (batch) {
+        if (item.url) URL.revokeObjectURL(item.url);
+        Object.assign(item, { blob, url: URL.createObjectURL(blob), approved: false, dirty: false });
+      } else {
+        showSingle(blob, `${item.name}.wav`, settings);
+      }
     }
-    if (clips.length === 1) {
-      showSingle(clips[0].blob, clips[0].name, settings);
-      setStatus('Speech is ready.', 'success');
-    } else {
-      setStatus(`Generated ${clips.length} WAV files. Preparing your batch download…`);
-      const zip = new JSZip();
-      clips.forEach((clip) => zip.file(clip.name, clip.blob));
-      const archive = await zip.generateAsync({ type: 'blob' });
-      const filename = `tts-batch-${new Date().toISOString().slice(0, 10)}.zip`;
-      await saveFile(filename, archive);
-      setStatus(`Saved ${clips.length} WAV files in ${filename}.`, 'success');
-    }
+    setStatus(batch ? `Generated ${items.length} clip(s). Review and approve them before exporting.` : 'Speech is ready.', 'success');
   } catch (error) {
-    console.error(error);
     setStatus(error.message || 'Speech generation failed. Check your internet connection for the first model download.', 'error');
   } finally {
-    state.busy = false;
-    generateButton.disabled = false;
-    generateLabel.textContent = state.mode === 'batch' ? 'Generate batch' : 'Generate speech';
+    setBusy(false);
+  }
+}
+
+generateButton.addEventListener('click', () => {
+  if (state.mode === 'batch') {
+    refreshBatch();
+    generateTakes(batchRows.filter((row) => !row.blob || row.dirty), true);
+  } else {
+    generateTakes([{ name: 'speech', text: textArea.value.trim() }], false);
+  }
+});
+
+$('#export-approved').addEventListener('click', async () => {
+  if (state.busy) return;
+  const approved = batchRows.filter((row) => row.approved && row.blob);
+  if (!approved.length) return;
+  setBusy(true);
+  progressArea.classList.remove('hidden');
+  try {
+    const zip = new JSZip();
+    const names = new Set();
+    for (const row of approved) {
+      let name = row.name;
+      for (let suffix = 2; names.has(name.toLowerCase()); suffix++) name = `${row.name}-${suffix}`;
+      names.add(name.toLowerCase());
+      zip.file(`${name}.wav`, row.blob);
+    }
+    await saveFile('tts-approved.zip', await zip.generateAsync({ type: 'blob' }));
+    setStatus(`Exported ${approved.length} approved clip(s).`, 'success');
+  } catch (error) {
+    setStatus(`Export failed: ${error.message}`, 'error');
+  } finally {
+    setBusy(false);
+  }
+});
+
+const projectControls = ['speed', 'language', 'quality', 'variation', 'rhythm', 'pause', 'presence', 'normalize', 'dictionary', 'export-rate', 'trim-silence'];
+modelSelect.addEventListener('change', () => { if (state.mode === 'batch') renderBatch(); });
+voiceSelect.addEventListener('change', () => { if (state.mode === 'batch') renderBatch(); });
+
+$('#save-project').addEventListener('click', async () => {
+  progressArea.classList.remove('hidden');
+  try {
+    const controls = Object.fromEntries(projectControls.map((id) => {
+      const field = $(`#${id}`);
+      return [id, field.type === 'checkbox' ? field.checked : field.value];
+    }));
+    const project = {
+      version: 1, script: textArea.value, mode: state.mode, model: modelSelect.value, voice: voiceSelect.value,
+      controls, lines: batchRows.map(({ key, overrides }) => ({ key, overrides })),
+    };
+    await saveFile('local-tts-project.json', new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }));
+    setStatus('Project saved.', 'success');
+  } catch (error) {
+    setStatus(`Could not save project: ${error.message}`, 'error');
+  }
+});
+
+$('#open-project').addEventListener('click', () => $('#project-file').click());
+$('#project-file').addEventListener('change', async (event) => {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (!file || state.busy) return;
+  progressArea.classList.remove('hidden');
+  try {
+    if (file.size > 1_000_000) throw new Error('The project file is too large.');
+    const project = JSON.parse(await file.text());
+    if (state.busy) return;
+    if (project?.version !== 1 || typeof project.script !== 'string' || project.script.length > textArea.maxLength
+      || !['single', 'batch'].includes(project.mode) || !Array.from(modelSelect.options).some(({ value }) => value === project.model)
+      || !getVoiceCatalog(project.model).some(({ id }) => id === project.voice)
+      || !project.controls || !Array.isArray(project.lines)) {
+      throw new Error('Choose a valid Local TTS Studio project file.');
+    }
+    const savedRows = new Map(project.lines.filter((row) => typeof row?.key === 'string' && row?.overrides).map((row) => [row.key, row.overrides]));
+    for (const row of batchRows) if (row.url) URL.revokeObjectURL(row.url);
+    batchRows = [];
+    clearReference();
+    if (state.currentUrl) URL.revokeObjectURL(state.currentUrl);
+    state.currentUrl = null;
+    currentTake = null;
+    player.removeAttribute('src');
+    player.load();
+    result.classList.add('hidden');
+    textArea.value = project.script;
+    modelSelect.value = project.model;
+    selectedVoices[project.model] = project.voice;
+    updateModelControls();
+    for (const id of projectControls) {
+      const field = $(`#${id}`);
+      const value = project.controls[id];
+      if (field.type === 'checkbox') field.checked = value === true;
+      else if (typeof value === 'string') {
+        if (field.tagName === 'SELECT' && !Array.from(field.options).some((option) => option.value === value)) continue;
+        field.value = id === 'dictionary' ? value.slice(0, field.maxLength) : value;
+      }
+      if (!field.disabled) field.dispatchEvent(new Event('input'));
+    }
+    // Restore line settings even when the project opens in Single take.
+    const catalog = getVoiceCatalog(project.model);
+    batchRows = keyedBatchLines().map((line) => {
+      const saved = savedRows.get(line.key);
+      const overrides = {};
+      if (catalog.some(({ id }) => id === saved?.voice)) overrides.voice = saved.voice;
+      if (Number.isFinite(saved?.speed) && saved.speed >= 0.75 && saved.speed <= 1.25) overrides.speed = saved.speed;
+      if (Number.isInteger(saved?.pause) && saved.pause >= 0 && saved.pause <= 1000) overrides.pause = saved.pause;
+      return { ...line, overrides };
+    });
+    updateVoiceCaption();
+    $(`.tab[data-mode="${project.mode}"]`).click();
+    setStatus('Project opened. Generate audio to resume review.', 'success');
+  } catch (error) {
+    setStatus(`Could not open project: ${error.message}`, 'error');
   }
 });
 
