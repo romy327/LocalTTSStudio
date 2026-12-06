@@ -84,6 +84,7 @@ And the best part? You can make every line sound like your own. Let's get starte
 
         <div id="batch-help" class="batch-help hidden"><strong>Batch format</strong><span>One recording per line. Add a filename or cue ID before a vertical bar.</span><code>INTRO | Welcome to Local TTS Studio.</code></div>
 
+        <div class="control-caption">Insert <code>[pause=500]</code> for half a second of silence anywhere in a line.</div>
         <div class="controls">
           <div class="control-block">
             <label for="model">MODEL</label>
@@ -160,6 +161,12 @@ And the best part? You can make every line sound like your own. Let's get starte
       <section id="result" class="result-card hidden">
         <div class="result-top"><div><div class="eyebrow">YOUR TAKE</div><h2 id="result-title">Speech generated</h2></div><button id="download" class="download-button">↓ <span>Download WAV</span></button></div>
         <audio id="player" controls></audio>
+        <div class="take-actions"><span id="take-details" class="control-caption"></span><button id="pin-take" type="button" class="text-button">Pin as reference</button></div>
+        <div id="reference-take" class="reference-take hidden">
+          <div class="take-actions"><strong>Reference take</strong><button id="clear-reference" type="button" class="text-button">Remove reference</button></div>
+          <div id="reference-details" class="control-caption"></div>
+          <audio id="reference-player" aria-label="Reference take" controls></audio>
+        </div>
       </section>
 
       <section class="footnote"><span class="lock-icon">⌑</span><span>Models and voices download from Hugging Face on first use. Speech is synthesized in your browser.</span></section>
@@ -177,6 +184,27 @@ const progressArea = $('#progress-area');
 const result = $('#result');
 const player = $('#player');
 const downloadButton = $('#download');
+const referencePlayer = $('#reference-player');
+let currentTake;
+
+$('#pin-take').addEventListener('click', () => {
+  if (!currentTake) return;
+  clearReference();
+  referencePlayer.src = URL.createObjectURL(currentTake.blob);
+  $('#reference-details').textContent = currentTake.description;
+  $('#reference-take').classList.remove('hidden');
+});
+
+function clearReference() {
+  if (referencePlayer.src) URL.revokeObjectURL(referencePlayer.src);
+  referencePlayer.removeAttribute('src');
+  referencePlayer.load();
+  $('#reference-take').classList.add('hidden');
+}
+
+$('#clear-reference').addEventListener('click', clearReference);
+player.addEventListener('play', () => referencePlayer.pause());
+referencePlayer.addEventListener('play', () => player.pause());
 const voiceSelect = $('#voice');
 const modelSelect = $('#model');
 const speedInput = $('#speed');
@@ -403,6 +431,38 @@ async function synthesize(text, engine, settings) {
   return { audio, sampling_rate: sampleRate };
 }
 
+function parsePauses(text) {
+  const parts = text.split(/(\[pause\s*=\s*[^\]\r\n]*\])/gi).map((part, index) => {
+    if (index % 2 === 0) return part.trim();
+    const value = /^\[pause\s*=\s*(\d{1,4})\s*\]$/i.exec(part)?.[1];
+    if (value === undefined || Number(value) > 5000) {
+      throw new Error('Use a timed pause from 0 to 5000 ms, such as [pause=500].');
+    }
+    return Number(value);
+  }).filter((part) => part !== '');
+  if (!parts.some((part) => typeof part === 'string')) throw new Error('Add some text for the voice to speak.');
+  return parts;
+}
+
+async function synthesizeWithPauses(parts, engine, settings) {
+  if (parts.length === 1) return synthesize(parts[0], engine, settings);
+  const sampleRate = getSampleRate(settings.model, settings.voice);
+  const segments = [];
+  let length = 0;
+  for (const part of parts) {
+    if (typeof part === 'number') {
+      length += Math.round(part * sampleRate / 1000);
+    } else {
+      const { audio } = await synthesize(part, engine, settings);
+      segments.push({ audio, offset: length });
+      length += audio.length;
+    }
+  }
+  const audio = new Float32Array(length);
+  for (const segment of segments) audio.set(segment.audio, segment.offset);
+  return { audio, sampling_rate: sampleRate };
+}
+
 async function processAudio(output, { presence, normalize }) {
   const { audio, sampling_rate: sampleRate } = output;
   let samples = audio;
@@ -490,8 +550,13 @@ function parseLines() {
   }).filter((line) => line.text);
 }
 
-function showSingle(blob, label) {
+function showSingle(blob, label, settings) {
   if (state.currentUrl) URL.revokeObjectURL(state.currentUrl);
+  const voice = getVoiceCatalog(settings.model).find(({ id }) => id === settings.voice);
+  const pace = settings.voice === 'default' ? 'Fixed pace' : `${settings.speed.toFixed(2)}×`;
+  const description = `${voice.name} · ${pace} · ${settings.pause} ms extra sentence pause`;
+  currentTake = { blob, description };
+  $('#take-details').textContent = description;
   state.currentUrl = URL.createObjectURL(blob);
   player.src = state.currentUrl;
   $('#result-title').textContent = label;
@@ -510,7 +575,6 @@ generateButton.addEventListener('click', async () => {
   state.busy = true;
   generateButton.disabled = true;
   progressArea.classList.remove('hidden');
-  result.classList.add('hidden');
   const model = modelSelect.value;
   const settings = {
     model,
@@ -525,18 +589,19 @@ generateButton.addEventListener('click', async () => {
     normalize: $('#normalize').checked,
   };
   try {
+    const scripts = items.map(({ text }) => parsePauses(text));
     const tts = await loadModel(settings);
     const clips = [];
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
       setStatus(`Generating ${index + 1} of ${items.length}: ${item.name}…`);
       progressBar.style.width = `${Math.round(15 + ((index + 1) / items.length) * 85)}%`;
-      const generated = await synthesize(item.text, tts, settings);
+      const generated = await synthesizeWithPauses(scripts[index], tts, settings);
       const processed = await processAudio(generated, settings);
       clips.push({ name: `${item.name}.wav`, blob: toWavBlob(processed) });
     }
     if (clips.length === 1) {
-      showSingle(clips[0].blob, clips[0].name);
+      showSingle(clips[0].blob, clips[0].name, settings);
       setStatus('Speech is ready.', 'success');
     } else {
       setStatus(`Generated ${clips.length} WAV files. Preparing your batch download…`);

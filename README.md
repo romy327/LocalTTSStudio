@@ -64,6 +64,18 @@ Try the prefilled English voice-over in **Single take**. It uses commas, an elli
 | **Voice presence** | All voices | Boosts upper midrange frequencies to help speech stand out. Start at 0 dB. |
 | **Normalize peak level** | All voices | Adjusts the loudest point of each recording to −1 dBFS. |
 
+### Place a timed pause
+
+Insert `[pause=500]` where you want half a second of silence. Use 0 to 5000 milliseconds. Timed pauses work in single takes and batch lines.
+
+```text
+Three. [pause=400] Two. [pause=400] One. [pause=200] Go, Guardian!
+```
+
+### Compare two takes
+
+Generate a take and click **Pin as reference**. Change the voice, speed, or script and generate again. Play either recording to compare them. The reference stays available until you replace or remove it, or reload the page. Use **Download WAV** on the current take to keep a file.
+
 ## Generate multiple clips
 
 Select **Batch lines** and enter one recording per line. Add a filename before a vertical bar if you want to name the clip.
