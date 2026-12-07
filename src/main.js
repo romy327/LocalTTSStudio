@@ -7,6 +7,7 @@ import { generateNinada, loadNinada } from './ninada.js';
 import './style.css';
 import { prepareExport, pronunciationRules } from './production.js';
 import logoUrl from './Logo.png';
+import { generateGoogleSpeech, googleRequest, googleSamples, studioVoices } from './google.js';
 
 const voices = [
   { id: 'bf_emma', name: 'Emma', accent: 'British English', kind: 'Female', featured: true },
@@ -49,6 +50,9 @@ const indicModels = {
 const engines = new Map();
 const speakerEmbeddings = new Map();
 const selectedVoices = { kokoro: 'bf_emma', supertonic: 'F1', piper: piperVoices[0].id };
+let googleVoices = studioVoices;
+const savedGoogleVoices = new Map();
+let googleConnected = false;
 const state = { busy: false, mode: 'single', outputDir: null, currentUrl: null };
 const app = document.querySelector('#app');
 
@@ -56,13 +60,12 @@ app.innerHTML = `
   <div class="shell">
     <header class="topbar">
       <a class="brand" href="#" aria-label="Local TTS Studio home"><img class="brand-logo" src="${logoUrl}" alt="" width="48" height="48" /><span>LOCAL<span class="brand-light">TTS</span> STUDIO</span></a>
-      <div class="local-pill"><span class="pulse"></span> ON-DEVICE SYNTHESIS</div>
+      <div class="local-pill"><span class="pulse"></span><span id="synthesis-location">ON-DEVICE SYNTHESIS</span></div>
     </header>
     <main>
       <section class="intro">
-        <div class="eyebrow">PRIVATE SPEECH WORKSPACE</div>
         <h1>Give your words<br /><span>a voice.</span></h1>
-        <p>Generate natural speech on this computer. No API key, subscription, or cloud voice call.</p>
+        <p>Generate speech with an on-device voice or connect Google AI Studio for Gemini voices.</p>
       </section>
 
       <section class="studio-card">
@@ -98,6 +101,9 @@ And the best part? You can make every line sound like your own. Let's get starte
               <option value="kokoro">Kokoro 82M</option>
               <option value="piper">Piper British English</option>
               <option value="supertonic">Supertonic 2</option>
+              <optgroup label="Cloud">
+                <option value="google">Google AI Studio (Gemini TTS)</option>
+              </optgroup>
               <optgroup label="Indic languages">
                 ${Object.entries(indicModels).map(([locale, { name }]) => `<option value="${locale}">${name}</option>`).join('')}
               </optgroup>
@@ -120,6 +126,44 @@ And the best part? You can make every line sound like your own. Let's get starte
             <div class="control-caption">Uncompressed mono audio</div>
           </div>
         </div>
+
+        <section id="google-controls" class="google-controls hidden" aria-label="Google AI Studio settings">
+          <p class="control-caption">Gemini detects the language from your text. Google receives the script when you generate speech.</p>
+          <div class="google-fields">
+            <label>Find a voice or locale <input id="google-search" type="search" placeholder="Voice, accent, or locale"></label>
+            <label>Delivery prompt <input id="google-style" type="text" maxlength="600" placeholder="Warm and conversational"></label>
+            <label>Speaker B
+              <select id="google-second-voice">
+                <option value="">Off (one voice)</option>
+                ${studioVoices.map(({ id, name }) => `<option value="${id}">${name}</option>`).join('')}
+              </select>
+            </label>
+          </div>
+          <p id="google-dialogue-help" class="control-caption hidden">Use Single take and choose a built-in voice for A. Start each line with <code>A:</code> or <code>B:</code>. Add an optional style before the colon, as in <code>A [whispering]: Hello.</code> Use <code>&lt;short pause&gt;</code> or <code>&lt;long pause&gt;</code> for silence within dialogue.</p>
+          <details class="google-samples">
+            <summary>Gemini TTS samples</summary>
+            <div class="google-sample-tabs" role="tablist" aria-label="Gemini TTS samples">
+              ${Object.entries(googleSamples).map(([id, { label }], index) => `
+                <button type="button" id="google-sample-${id}" role="tab" data-sample="${id}"
+                  aria-controls="google-sample-panel" aria-selected="${index === 0}" tabindex="${index === 0 ? 0 : -1}">${label}</button>
+              `).join('')}
+            </div>
+            <div id="google-sample-panel" role="tabpanel" aria-labelledby="google-sample-style">
+              <p id="google-sample-hint" class="control-caption"></p>
+              <pre id="google-sample-script"></pre>
+              <button id="google-load-sample" type="button" class="folder-button">Replace script with sample</button>
+            </div>
+          </details>
+          <form id="google-connect">
+            <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">Sign in to Google AI Studio to get your API key</a>
+            <div class="google-fields">
+              <label>Gemini API key <input id="google-key" type="password" autocomplete="off" required></label>
+              <button class="folder-button" type="submit">Connect</button>
+            </div>
+          </form>
+          <button id="google-disconnect" class="folder-button hidden" type="button">Disconnect Google key</button>
+          <p id="google-status" class="control-caption" role="status"></p>
+        </section>
 
         <details class="advanced">
           <summary>Advanced voice controls</summary>
@@ -191,7 +235,7 @@ And the best part? You can make every line sound like your own. Let's get starte
         </div>
       </section>
 
-      <section class="footnote"><span class="lock-icon">⌑</span><span>Models and voices download from Hugging Face on first use. Speech is synthesized in your browser.</span></section>
+      <section class="footnote"><span class="lock-icon">⌑</span><span>Local engines synthesize speech in your browser. Google AI Studio uses an online connection.</span></section>
     </main>
     <footer><span>LOCAL TTS STUDIO</span><span>Kokoro · Piper · Supertonic · Ninada · MMS</span></footer>
   </div>`;
@@ -232,6 +276,13 @@ const modelSelect = $('#model');
 const speedInput = $('#speed');
 
 function getVoiceCatalog(model) {
+  if (model === 'google') {
+    const catalog = new Map(googleVoices.map((voice) => [voice.id, voice]));
+    for (const [id, voice] of savedGoogleVoices) {
+      if (!catalog.has(id)) catalog.set(id, voice);
+    }
+    return [...catalog.values()];
+  }
   if (model === 'supertonic') return supertonicVoices;
   if (model === 'piper') return piperVoices;
   if (indicModels[model]) {
@@ -254,31 +305,41 @@ function getSampleRate(model, voice) {
 function updateVoiceCaption() {
   const model = modelSelect.value;
   const voice = getVoiceCatalog(model).find((item) => item.id === voiceSelect.value);
-  $('#voice-caption').textContent = [voice.accent, voice.kind].filter(Boolean).join(' · ');
+  $('#voice-caption').textContent = [voice.locale, voice.accent, voice.kind].filter(Boolean).join(' · ');
   $('#output-format').textContent = `WAV · ${(Number($('#export-rate').value) || getSampleRate(model, voice.id)) / 1000} kHz`;
   const isMms = Boolean(indicModels[model] && voice.id === 'default');
   const hasVariation = model === 'piper' || Boolean(indicModels[model] && !isMms);
   $('#variation-block').classList.toggle('hidden', !hasVariation);
   $('#rhythm-block').classList.toggle('hidden', !hasVariation);
-  speedInput.disabled = isMms;
-  $('#speed-caption').innerHTML = isMms ? 'This voice uses a fixed speaking pace.' : '<span>Slower</span><span>Faster</span>';
+  speedInput.disabled = isMms || model === 'google';
+  $('#speed-caption').innerHTML = isMms ? 'This voice uses a fixed speaking pace.'
+    : model === 'google' ? 'Describe pacing in the delivery prompt.' : '<span>Slower</span><span>Faster</span>';
   speedInput.dispatchEvent(new Event('input'));
   if (isMms) $('#speed-value').textContent = 'Fixed';
+  if (model === 'google') $('#speed-value').textContent = 'Prompt';
 }
 
 function updateModelControls() {
   const model = modelSelect.value;
   const isSupertonic = model === 'supertonic';
+  const isGoogle = model === 'google';
+  $('#synthesis-location').textContent = isGoogle ? 'GOOGLE AI STUDIO' : 'ON-DEVICE SYNTHESIS';
   const indic = indicModels[model];
   const catalog = getVoiceCatalog(model);
-  const description = { supertonic: 'Five languages', piper: 'British English', kokoro: 'British and American English' };
-  voiceSelect.replaceChildren(...catalog.map((voice) => new Option(
-    [voice.name, isSupertonic ? voice.kind : (model === 'kokoro' ? voice.accent : ''), voice.featured ? 'Recommended' : ''].filter(Boolean).join(' · '),
+  const description = { supertonic: 'Five languages', piper: 'British English', kokoro: 'British and American English', google: 'Gemini 3.8 Flash TTS' };
+  const selected = catalog.find(({ id }) => id === selectedVoices[model]) ?? catalog[0];
+  const query = $('#google-search').value.trim().toLowerCase();
+  const visible = isGoogle && query ? catalog.filter((voice) => voice.id === selected.id
+    || [voice.name, voice.id, voice.locale, voice.accent].join(' ').toLowerCase().includes(query)) : catalog;
+  voiceSelect.replaceChildren(...visible.map((voice) => new Option(
+    [voice.name, isSupertonic ? voice.kind : (model === 'kokoro' ? voice.accent : voice.locale), voice.featured ? 'Recommended' : ''].filter(Boolean).join(' · '),
     voice.id,
   )));
-  voiceSelect.value = selectedVoices[model] ?? catalog[0].id;
+  voiceSelect.value = selected.id;
   $('#model-caption').textContent = indic ? `Enter text in ${indic.name}` : `${description[model]} · ${catalog.length} voices`;
   $('#language-block').classList.toggle('hidden', !isSupertonic);
+  $('#google-controls').classList.toggle('hidden', !isGoogle);
+  updateDialogueControls();
   $('#quality-block').classList.toggle('hidden', !isSupertonic);
   speedInput.min = isSupertonic ? '0.80' : '0.75';
   speedInput.max = isSupertonic ? '1.20' : '1.25';
@@ -330,13 +391,106 @@ for (const [id, format] of Object.entries({
     $(`#${id}-value`).textContent = format(event.target.value);
   });
 }
-modelSelect.addEventListener('change', updateModelControls);
+modelSelect.addEventListener('change', () => {
+  updateModelControls();
+  if (modelSelect.value === 'google' && !googleConnected) updateGoogleConnection('voices');
+});
 voiceSelect.addEventListener('change', () => {
   selectedVoices[modelSelect.value] = voiceSelect.value;
   updateVoiceCaption();
 });
 updateModelControls();
 $('#export-rate').addEventListener('change', updateVoiceCaption);
+
+async function updateGoogleConnection(action, body) {
+  const status = $('#google-status');
+  const connect = $('#google-connect');
+  const disconnect = $('#google-disconnect');
+  const submit = connect.querySelector('button');
+  if (submit.disabled) return;
+  submit.disabled = disconnect.disabled = true;
+  status.textContent = 'Checking the Google voice catalog…';
+  try {
+    const { connected, voices: catalog } = await (await googleRequest(action, body)).json();
+    googleConnected = connected;
+    const byId = new Map([...studioVoices, ...catalog].map((voice) => [voice.id, voice]));
+    googleVoices = [...byId.values()];
+    connect.classList.toggle('hidden', connected);
+    disconnect.classList.toggle('hidden', !connected);
+    status.textContent = connected ? `Connected · ${googleVoices.length} voices` : 'Connect your Gemini API key to load the full voice catalog.';
+    if (modelSelect.value === 'google') {
+      updateModelControls();
+      if (state.mode === 'batch') renderBatch();
+    }
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    submit.disabled = disconnect.disabled = false;
+  }
+}
+
+$('#google-connect').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const input = $('#google-key');
+  updateGoogleConnection('connect', { key: input.value.trim() });
+  input.value = '';
+});
+$('#google-disconnect').addEventListener('click', () => updateGoogleConnection('disconnect', {}));
+$('#google-search').addEventListener('input', updateModelControls);
+const secondVoiceSelect = $('#google-second-voice');
+function updateDialogueControls() {
+  const dialogue = modelSelect.value === 'google' && Boolean($('#google-second-voice').value);
+  $('#google-dialogue-help').classList.toggle('hidden', !dialogue);
+  $('#pause').disabled = dialogue;
+  $('#pause-caption').textContent = dialogue
+    ? 'Use inline pause cues in Google dialogue.'
+    : 'Adds silence between sentences within each take.';
+}
+secondVoiceSelect.addEventListener('change', updateDialogueControls);
+
+const sampleTabs = [...document.querySelectorAll('.google-sample-tabs [role="tab"]')];
+let activeSample;
+function showGoogleSample(tab) {
+  activeSample = googleSamples[tab.dataset.sample];
+  for (const sampleTab of sampleTabs) {
+    sampleTab.setAttribute('aria-selected', String(sampleTab === tab));
+    sampleTab.tabIndex = sampleTab === tab ? 0 : -1;
+  }
+  $('#google-sample-panel').setAttribute('aria-labelledby', tab.id);
+  $('#google-sample-hint').textContent = activeSample.hint;
+  $('#google-sample-script').textContent = [activeSample.style, activeSample.script].filter(Boolean).join('\n\n');
+}
+sampleTabs.forEach((tab, index) => {
+  tab.addEventListener('click', () => showGoogleSample(tab));
+  tab.addEventListener('keydown', (event) => {
+    const next = {
+      ArrowLeft: (index + sampleTabs.length - 1) % sampleTabs.length,
+      ArrowRight: (index + 1) % sampleTabs.length,
+      Home: 0,
+      End: sampleTabs.length - 1,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    showGoogleSample(sampleTabs[next]);
+    sampleTabs[next].focus();
+  });
+});
+showGoogleSample(sampleTabs[0]);
+$('#google-load-sample').addEventListener('click', () => {
+  if (state.busy) return;
+  $('.tab[data-mode="single"]').click();
+  selectedVoices.google = activeSample.voice;
+  $('#google-search').value = '';
+  $('#google-style').value = activeSample.style;
+  secondVoiceSelect.value = activeSample.secondVoice ?? '';
+  secondVoiceSelect.dispatchEvent(new Event('change'));
+  $('#pause').value = '0';
+  $('#pause').dispatchEvent(new Event('input'));
+  updateModelControls();
+  textArea.value = activeSample.script;
+  textArea.dispatchEvent(new Event('input'));
+  textArea.focus();
+});
 
 $('#choose-folder').addEventListener('click', async () => {
   if (!window.showDirectoryPicker) {
@@ -359,6 +513,10 @@ function setStatus(message, kind = '') {
 }
 
 async function loadModel({ model, voice }) {
+  if (model === 'google') {
+    if (!googleConnected) throw new Error('Connect your Google AI Studio API key first.');
+    return generateGoogleSpeech;
+  }
   if (model === 'piper') {
     setStatus('Preparing the Piper voice. The first download may take a few minutes…');
     progressBar.style.width = '12%';
@@ -442,7 +600,7 @@ async function synthesize(text, engine, settings) {
   const pauseSamples = Math.round(sampleRate * pause / 1000);
   const embedding = supertonic ? await getSpeakerEmbedding(voice) : null;
   for (const sentence of sentences) {
-    const chunks = model === 'kokoro' ? [sentence] : splitLongText(sentence, language);
+    const chunks = model === 'kokoro' || model === 'google' ? [sentence] : splitLongText(sentence, language);
     for (const chunk of chunks) {
       let audio;
       if (supertonic) {
@@ -451,6 +609,8 @@ async function synthesize(text, engine, settings) {
         audio = voice === 'default' ? await engine(chunk) : await generateNinada(chunk, engine, settings);
       } else if (model === 'piper') {
         audio = await generatePiper(chunk, engine, settings);
+      } else if (model === 'google') {
+        audio = await engine(chunk, settings);
       } else {
         audio = await engine.generate(chunk, { voice, speed });
       }
@@ -587,8 +747,10 @@ function parseLines() {
 function showSingle(blob, label, settings) {
   if (state.currentUrl) URL.revokeObjectURL(state.currentUrl);
   const voice = getVoiceCatalog(settings.model).find(({ id }) => id === settings.voice);
-  const pace = settings.voice === 'default' ? 'Fixed pace' : `${settings.speed.toFixed(2)}×`;
-  const description = `${voice.name} · ${pace} · ${settings.pause} ms extra sentence pause`;
+  const pace = settings.model === 'google' ? 'Gemini TTS'
+    : settings.voice === 'default' ? 'Fixed pace' : `${settings.speed.toFixed(2)}×`;
+  const cast = settings.secondVoice ? `${voice.name} + ${settings.secondVoice}` : voice.name;
+  const description = settings.secondVoice ? `${cast} · ${pace}` : `${cast} · ${pace} · ${settings.pause} ms extra sentence pause`;
   currentTake = { blob, description };
   $('#take-details').textContent = description;
   state.currentUrl = URL.createObjectURL(blob);
@@ -600,15 +762,18 @@ function showSingle(blob, label, settings) {
 
 function readSettings() {
   const model = modelSelect.value;
+  const secondVoice = model === 'google' ? secondVoiceSelect.value : '';
   return {
     model,
     voice: voiceSelect.value,
     speed: Number(speedInput.value),
-    language: model === 'supertonic' ? $('#language').value : indicModels[model] ? model : 'en',
+    language: model === 'google' ? undefined : model === 'supertonic' ? $('#language').value : indicModels[model] ? model : 'en',
+    googleStyle: $('#google-style').value.trim(),
+    secondVoice,
     variation: Number($('#variation').value) / 100,
     rhythm: Number($('#rhythm').value) / 100,
     quality: Number($('#quality').value),
-    pause: Number($('#pause').value),
+    pause: secondVoice ? 0 : Number($('#pause').value),
     presence: Number($('#presence').value),
     normalize: $('#normalize').checked,
     exportRate: Number($('#export-rate').value),
@@ -665,7 +830,7 @@ function renderBatch() {
     speed.max = model === 'supertonic' ? '1.2' : '1.25';
     speed.value = row.overrides.speed ?? '';
     pause.value = row.overrides.pause ?? '';
-    const updateSpeed = () => { speed.disabled = state.busy || (voice.value || voiceSelect.value) === 'default'; };
+    const updateSpeed = () => { speed.disabled = state.busy || model === 'google' || (voice.value || voiceSelect.value) === 'default'; };
     updateSpeed();
     for (const [key, field] of [['voice', voice], ['speed', speed], ['pause', pause]]) {
       field.addEventListener('change', () => {
@@ -704,6 +869,9 @@ function setBusy(busy) {
   generateButton.disabled = busy;
   textArea.readOnly = busy;
   $('#open-project').disabled = busy;
+  modelSelect.disabled = busy;
+  $('#google-disconnect').disabled = busy;
+  $('#google-load-sample').disabled = busy;
   if (state.mode === 'batch') renderBatch();
 }
 
@@ -717,8 +885,16 @@ async function generateTakes(items, batch) {
   const base = readSettings();
   setBusy(true);
   try {
-    const pronounce = pronunciationRules($('#dictionary').value);
-    const scripts = items.map(({ text }) => parsePauses(text).map((part) => typeof part === 'string' ? pronounce(part) : part));
+    if (base.secondVoice && batch) throw new Error('Use Single take for Google dialogue or turn off Speaker B.');
+    if (base.secondVoice && !studioVoices.some(({ id }) => id === base.voice)) {
+      throw new Error('Select a built-in Google voice for Speaker A, such as Puck or Kore.');
+    }
+    if (base.secondVoice && /\[pause\s*=/i.test(items[0].text)) {
+      throw new Error('Use <short pause> or <long pause> inside Google dialogue.');
+    }
+    const pronounce = base.secondVoice ? null : pronunciationRules($('#dictionary').value);
+    const scripts = items.map(({ text }) => pronounce
+      ? parsePauses(text).map((part) => typeof part === 'string' ? pronounce(part) : part) : [text]);
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
       const settings = { ...base, ...Object.fromEntries(Object.entries(item.overrides ?? {}).filter(([, value]) => value !== undefined)) };
@@ -780,7 +956,7 @@ $('#export-approved').addEventListener('click', async () => {
   }
 });
 
-const projectControls = ['speed', 'language', 'quality', 'variation', 'rhythm', 'pause', 'presence', 'normalize', 'dictionary', 'export-rate', 'trim-silence'];
+const projectControls = ['speed', 'language', 'google-style', 'google-second-voice', 'quality', 'variation', 'rhythm', 'pause', 'presence', 'normalize', 'dictionary', 'export-rate', 'trim-silence'];
 modelSelect.addEventListener('change', () => { if (state.mode === 'batch') renderBatch(); });
 voiceSelect.addEventListener('change', () => { if (state.mode === 'batch') renderBatch(); });
 
@@ -811,14 +987,25 @@ $('#project-file').addEventListener('change', async (event) => {
   try {
     if (file.size > 1_000_000) throw new Error('The project file is too large.');
     const project = JSON.parse(await file.text());
+    if (project?.model === 'google' && !googleConnected) await updateGoogleConnection('voices');
     if (state.busy) return;
     if (project?.version !== 1 || typeof project.script !== 'string' || project.script.length > textArea.maxLength
       || !['single', 'batch'].includes(project.mode) || !Array.from(modelSelect.options).some(({ value }) => value === project.model)
-      || !getVoiceCatalog(project.model).some(({ id }) => id === project.voice)
+      || (project.model === 'google'
+        ? typeof project.voice !== 'string' || !project.voice || project.voice.length > 256
+        : !getVoiceCatalog(project.model).some(({ id }) => id === project.voice))
       || !project.controls || !Array.isArray(project.lines)) {
       throw new Error('Choose a valid Local TTS Studio project file.');
     }
     const savedRows = new Map(project.lines.filter((row) => typeof row?.key === 'string' && row?.overrides).map((row) => [row.key, row.overrides]));
+    if (project.model === 'google') {
+      const savedVoices = new Set([project.voice, ...[...savedRows.values()].map(({ voice }) => voice)]);
+      for (const id of savedVoices) {
+        if (typeof id === 'string' && id && id.length <= 256 && !googleVoices.some((voice) => voice.id === id)) {
+          savedGoogleVoices.set(id, { id, name: id });
+        }
+      }
+    }
     for (const row of batchRows) if (row.url) URL.revokeObjectURL(row.url);
     batchRows = [];
     clearReference();
@@ -834,11 +1021,11 @@ $('#project-file').addEventListener('change', async (event) => {
     updateModelControls();
     for (const id of projectControls) {
       const field = $(`#${id}`);
-      const value = project.controls[id];
+      const value = project.controls[id] ?? (id.startsWith('google-') ? '' : undefined);
       if (field.type === 'checkbox') field.checked = value === true;
       else if (typeof value === 'string') {
         if (field.tagName === 'SELECT' && !Array.from(field.options).some((option) => option.value === value)) continue;
-        field.value = id === 'dictionary' ? value.slice(0, field.maxLength) : value;
+        field.value = field.maxLength >= 0 ? value.slice(0, field.maxLength) : value;
       }
       if (!field.disabled) field.dispatchEvent(new Event('input'));
     }
@@ -853,6 +1040,7 @@ $('#project-file').addEventListener('change', async (event) => {
       return { ...line, overrides };
     });
     updateVoiceCaption();
+    secondVoiceSelect.dispatchEvent(new Event('change'));
     $(`.tab[data-mode="${project.mode}"]`).click();
     setStatus('Project opened. Generate audio to resume review.', 'success');
   } catch (error) {
