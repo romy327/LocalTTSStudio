@@ -206,7 +206,7 @@ Local speech generation runs in your browser. The initial setup and local-model 
 
 ## Support the project
 
-Donation checkout links are pending for **₹1**, **₹5**, and **₹10** via UPI, and for USD.
+Support Local TTS Studio through [GitHub Sponsors](https://github.com/sponsors/romy327) when the maintainer’s sponsorship profile is active.
 
 ## Project license
 
