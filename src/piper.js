@@ -27,6 +27,17 @@ export async function loadPiper(voice) {
   return activeEngine;
 }
 
+export function getActivePiperVoice() {
+  return activeVoice;
+}
+
+export async function clearPiperCache() {
+  const previous = activeEngine;
+  activeEngine = undefined;
+  activeVoice = undefined;
+  await previous?.session.release();
+}
+
 export async function generatePiper(text, { config, session }, { speed, variation, rhythm }) {
   const { phoneme_id_map: ids, inference, espeak, audio } = config;
   const phonemes = [];

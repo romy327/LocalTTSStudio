@@ -2,7 +2,7 @@
 
 **v1.2.5** · Browser-based text-to-speech with local models, optional Google Gemini TTS, and WAV export.
 
-[Setup](#start-the-studio) · [Voices](#pick-a-model) · [Google AI Studio](#google-ai-studio-with-gemini-tts) · [Batch and export](#generate-multiple-clips) · [Help](#troubleshooting) · [Support](#support-the-project)
+[Setup](#start-the-studio) · [Voices](#pick-a-model) · [Google AI Studio](#google-ai-studio-with-gemini-tts) · [Batch and export](#generate-multiple-clips) · [Cache](#cache-and-storage) · [Help](#troubleshooting) · [Support](#support-the-project)
 
 Local models generate speech in your browser without an account or API key. Use a single script or a list of cues, compare takes, and download individual WAVs or a ZIP of approved clips. Connect Google AI Studio for Gemini's cloud voice catalog, delivery prompts, and two-speaker dialogue.
 
@@ -187,12 +187,41 @@ Chatterbox Turbo is an English candidate for native vocal events such as laughte
 
 For a comparison, use the same line and intended delivery in both engines. Check whether the target emotion is clear, whether the words stay intelligible, and whether timing is consistent across three takes. Evaluate British English, Malayalam, Tamil, and Hindi separately. Chatterbox Turbo covers English only.
 
+## Cache and storage
+
+Local TTS Studio does **not** automatically save generated voice recordings to a system folder. Audio stays in browser memory until you click **Download WAV** or **Export approved ZIP** (to your browser Downloads folder or your chosen output folder).
+
+To avoid re-downloading large model files on every run, the local engines cache model assets here:
+
+| Location | What is stored |
+| --- | --- |
+| **Browser Cache Storage** (`transformers-cache`, `kokoro-voices`, `ninada-onnx-*`) | Downloaded model weights, tokenizers, and voice embeddings for Kokoro 82M, Supertonic 2, Ninada, Tamil MMS, and Hindi MMS. |
+| **In-memory session (RAM)** | Loaded ONNX/TTS model sessions, Supertonic speaker embeddings, the current take, pinned reference take, and unexported batch clips. |
+| **Legacy local disk folder** (`node_modules/.cache/localtts`) | Older local setups may leave downloaded model files in this folder inside the project directory. Current browser synthesis does not write here. |
+
+### View details or force clear all caches from the UI
+
+The **Cache & storage** bar inside the studio card shows detected browser and local cache usage.
+
+- Click **View details** to open a popup listing every item currently cached across in-memory session state, browser Cache Storage buckets (file names and reported sizes), `node_modules/.cache/localtts` (exact paths, sizes, and modified dates when running locally), and any origin `IndexedDB` / `localStorage` / `sessionStorage` entries.
+- Click **Force clear cache** (in the bar or inside the popup) and confirm to:
+
+1. Dispose all loaded models and revoke unexported audio/reference/batch clips in memory.
+2. Delete every browser Cache Storage bucket for this app's local origin (`transformers-cache`, `kokoro-voices`, `ninada-onnx-*`, and any other cache buckets), plus any origin `localStorage`, `sessionStorage`, or IndexedDB entries.
+3. Forcefully delete `node_modules/.cache/localtts` on disk when running through the Windows launcher, `npm run dev`, or `npm run preview`.
+
+> Your exported WAV files, approved ZIP archives, and saved project `.json` files in your Downloads or chosen output folder are **never** deleted by **Force clear cache**.
+
+After clearing, the next time you generate speech with a local voice, the browser will download that model fresh.
+
+> **Browser HTTP cache note:** Piper British English and the original Malayalam MMS model are fetched with standard browser requests, so your browser may also keep a copy in its standard HTTP disk cache, which web pages cannot erase via JavaScript. If you need to purge that too, clear site data for `http://127.0.0.1:5173` (or the port shown in the launcher) in your browser settings.
+
 ## Troubleshooting
 
 - **The launcher cannot find Node.js or npm.** Install Node.js, then close and reopen the launcher or terminal. Check with `node --version` and `npm --version`.
 - **Dependency installation fails.** From the project folder, run `npm ci` and check the first error. The install needs access to the npm registry and write access to the extracted folder.
 - **The studio won’t open.** Check that the launcher window is still open and use the address it shows.
-- **A model or voice won’t load.** Check the status message under the Generate button. If this is the first use of the voice, check your internet connection and try again.
+- **A model or voice won’t load.** Check the status message under the Generate button. If this is the first use of the voice, check your internet connection and try again. If a download looks corrupted or stuck, click **Force clear cache** to remove cached model files and retry.
 - **The language sounds wrong.** Check the selected model and use the sample text above to test it. For Supertonic 2, check the language under **Advanced voice controls**.
 - **Speed is disabled.** The **Original MMS voice** has a fixed pace. Choose a Ninada voice for speed and variation controls. In Gemini, set the pace in **Delivery prompt**.
 - **Choose output folder is unavailable.** Use the regular download in your browser.

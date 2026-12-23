@@ -1,7 +1,8 @@
 import { KokoroTTS } from 'kokoro-js';
 import { pipeline } from '@huggingface/transformers';
 import JSZip from 'jszip';
-import { generatePiper, loadPiper } from './piper.js';
+import { clearPiperCache, generatePiper, getActivePiperVoice, loadPiper } from './piper.js';
+import { clearAllCaches, formatBytes, getCacheDetails, inspectCaches } from './cache.js';
 import { loadMalayalam } from './malayalam.js';
 import { generateNinada, loadNinada } from './ninada.js';
 import './style.css';
@@ -210,6 +211,34 @@ And the best part? You can make every line sound like your own. Let's get starte
           <label for="dictionary" class="control-caption dictionary-label">One replacement per line. Example: TTS = tee tee ess</label>
           <textarea id="dictionary" maxlength="10000" rows="3" spellcheck="false"></textarea>
         </details>
+
+        <div class="cache-bar" aria-label="Cache and storage">
+          <div class="cache-copy">
+            <strong>Cache &amp; storage</strong>
+            <p id="cache-summary" class="control-caption">Checking cached models and temporary audio…</p>
+          </div>
+          <div class="cache-actions">
+            <button id="view-cache" type="button" class="cache-view-button">View details</button>
+            <button id="clear-cache" type="button" class="cache-clear-button">Force clear cache</button>
+          </div>
+        </div>
+
+        <dialog id="cache-dialog" class="cache-dialog" aria-labelledby="cache-dialog-title">
+          <div class="cache-dialog-head">
+            <div>
+              <div class="eyebrow">LOCAL STORAGE INSPECTOR</div>
+              <h2 id="cache-dialog-title">Cache details</h2>
+            </div>
+            <button id="cache-dialog-close" type="button" class="text-button" aria-label="Close cache details">Close ✕</button>
+          </div>
+          <div id="cache-dialog-body" class="cache-dialog-body">
+            <p class="control-caption">Loading cache details…</p>
+          </div>
+          <div class="cache-dialog-foot">
+            <button id="cache-dialog-refresh" type="button" class="cache-view-button">Refresh</button>
+            <button id="cache-dialog-clear" type="button" class="cache-clear-button">Force clear cache</button>
+          </div>
+        </dialog>
 
         <div class="action-row">
           <button id="choose-folder" class="folder-button"><span>▣</span><span id="folder-label">Choose output folder</span></button>
@@ -869,11 +898,302 @@ function setBusy(busy) {
   generateButton.disabled = busy;
   textArea.readOnly = busy;
   $('#open-project').disabled = busy;
+  $('#clear-cache').disabled = busy;
+  $('#cache-dialog-clear').disabled = busy;
   modelSelect.disabled = busy;
   $('#google-disconnect').disabled = busy;
   $('#google-load-sample').disabled = busy;
   if (state.mode === 'batch') renderBatch();
 }
+
+async function disposeLoadedMemory() {
+  for (const [loadedKey, loadedEngine] of engines) {
+    try {
+      if (typeof loadedEngine?.dispose === 'function') await loadedEngine.dispose();
+      else if (typeof loadedEngine?.model?.dispose === 'function') await loadedEngine.model.dispose();
+    } catch {
+      // Continue releasing remaining models.
+    }
+    engines.delete(loadedKey);
+  }
+  try {
+    await clearPiperCache();
+  } catch {
+    // Ignore release errors during forced cleanup.
+  }
+  speakerEmbeddings.clear();
+  clearReference();
+  if (state.currentUrl) URL.revokeObjectURL(state.currentUrl);
+  state.currentUrl = null;
+  currentTake = null;
+  player.removeAttribute('src');
+  player.load();
+  result.classList.add('hidden');
+  for (const row of batchRows) {
+    if (row.url) URL.revokeObjectURL(row.url);
+    delete row.url;
+    delete row.blob;
+    row.approved = false;
+    row.dirty = false;
+  }
+  if (state.mode === 'batch') renderBatch();
+}
+
+async function refreshCacheSummary() {
+  const summary = $('#cache-summary');
+  if (!summary) return;
+  try {
+    const info = await inspectCaches();
+    const parts = [];
+    if (info.cacheNames.length > 0) {
+      const sizeText = info.browserUsageBytes > 0 ? `, ${formatBytes(info.browserUsageBytes)}` : '';
+      parts.push(`Browser cache: ${info.cacheNames.length} store${info.cacheNames.length === 1 ? '' : 's'} (${info.cacheEntries} file${info.cacheEntries === 1 ? '' : 's'}${sizeText})`);
+    } else if (info.browserUsageBytes > 0) {
+      parts.push(`Browser storage: ${formatBytes(info.browserUsageBytes)}`);
+    } else {
+      parts.push('Browser model cache: empty');
+    }
+    if (info.indexedDbCount > 0) parts.push(`${info.indexedDbCount} IndexedDB database${info.indexedDbCount === 1 ? '' : 's'}`);
+    if (info.localDisk?.available) {
+      parts.push(info.localDisk.exists
+        ? `Local folder: ${formatBytes(info.localDisk.bytes)} (${info.localDisk.files} file${info.localDisk.files === 1 ? '' : 's'} in ${info.localDisk.path})`
+        : `Local folder: clean`);
+    }
+    const activePiper = getActivePiperVoice();
+    const memCount = engines.size + (activePiper ? 1 : 0) + speakerEmbeddings.size + (currentTake ? 1 : 0) + batchRows.filter((row) => row.blob).length;
+    if (memCount > 0) parts.push(`In memory: ${memCount} loaded item${memCount === 1 ? '' : 's'}`);
+    summary.textContent = `${parts.join(' · ')}. Exported WAVs are never deleted.`;
+  } catch {
+    summary.textContent = 'Clears cached models, temporary audio, and legacy local cache files. Exported WAVs are never deleted.';
+  }
+}
+
+function makeCacheSection(title, meta, contentNode) {
+  const section = document.createElement('section');
+  section.className = 'cache-section';
+  const head = document.createElement('div');
+  head.className = 'cache-section-head';
+  const heading = document.createElement('h3');
+  heading.textContent = title;
+  const badge = document.createElement('span');
+  badge.className = 'cache-meta';
+  badge.textContent = meta;
+  head.append(heading, badge);
+  section.append(head, contentNode);
+  return section;
+}
+
+function makeCacheList(rows) {
+  const list = document.createElement('ul');
+  list.className = 'cache-list';
+  for (const row of rows) {
+    const item = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'cache-item-name';
+    name.textContent = row.label;
+    if (row.title) name.title = row.title;
+    const detail = document.createElement('span');
+    detail.className = 'cache-item-size';
+    detail.textContent = row.meta;
+    item.append(name, detail);
+    list.append(item);
+  }
+  return list;
+}
+
+function makeEmptyNote(text) {
+  const p = document.createElement('p');
+  p.className = 'control-caption cache-empty';
+  p.textContent = text;
+  return p;
+}
+
+async function renderCacheDetailsDialog() {
+  const body = $('#cache-dialog-body');
+  const refreshBtn = $('#cache-dialog-refresh');
+  refreshBtn.disabled = true;
+  body.replaceChildren(makeEmptyNote('Scanning browser caches, memory, and local cache folder…'));
+  try {
+    const details = await getCacheDetails();
+    const nodes = [];
+
+    const overview = document.createElement('div');
+    overview.className = 'cache-overview';
+    const browserTotal = details.browserUsageBytes > 0
+      ? `${formatBytes(details.browserUsageBytes)}${details.browserQuotaBytes > 0 ? ` / ${formatBytes(details.browserQuotaBytes)}` : ''}`
+      : '0 B';
+    const localTotal = details.localDisk?.available
+      ? (details.localDisk.exists ? `${formatBytes(details.localDisk.bytes)} (${details.localDisk.files} files)` : 'Clean')
+      : 'Unavailable (static mode)';
+    const activePiper = getActivePiperVoice();
+    const batchBlobs = batchRows.filter((row) => row.blob);
+    const memTotal = engines.size + (activePiper ? 1 : 0) + speakerEmbeddings.size + (currentTake ? 1 : 0) + batchBlobs.length;
+    for (const [label, value] of [
+      ['Browser storage', browserTotal],
+      ['Local disk cache', localTotal],
+      ['In-memory items', String(memTotal)],
+    ]) {
+      const stat = document.createElement('div');
+      stat.className = 'cache-stat';
+      const statLabel = document.createElement('span');
+      statLabel.className = 'cache-stat-label';
+      statLabel.textContent = label;
+      const statValue = document.createElement('strong');
+      statValue.textContent = value;
+      stat.append(statLabel, statValue);
+      overview.append(stat);
+    }
+    nodes.push(overview);
+
+    const memRows = [];
+    for (const key of engines.keys()) {
+      memRows.push({ label: `Loaded model: ${key}`, meta: 'RAM' });
+    }
+    if (activePiper) {
+      memRows.push({ label: `Loaded Piper voice: ${activePiper}`, meta: 'RAM' });
+    }
+    for (const voice of speakerEmbeddings.keys()) {
+      memRows.push({ label: `Supertonic embedding: ${voice}`, meta: 'RAM' });
+    }
+    if (currentTake?.blob) {
+      memRows.push({ label: 'Current single take', meta: formatBytes(currentTake.blob.size) });
+    }
+    if (referencePlayer.src) {
+      memRows.push({ label: 'Pinned reference take', meta: 'RAM' });
+    }
+    for (const row of batchBlobs) {
+      memRows.push({ label: `Batch clip: ${row.name}.wav`, meta: formatBytes(row.blob.size) });
+    }
+    nodes.push(makeCacheSection(
+      'In-memory session',
+      `${memRows.length} item${memRows.length === 1 ? '' : 's'}`,
+      memRows.length ? makeCacheList(memRows) : makeEmptyNote('No models or generated clips are currently loaded in memory.'),
+    ));
+
+    if (details.buckets.length === 0) {
+      nodes.push(makeCacheSection(
+        'Browser Cache Storage',
+        '0 stores',
+        makeEmptyNote('No browser Cache Storage buckets found for this origin.'),
+      ));
+    } else {
+      for (const bucket of details.buckets) {
+        const sizeLabel = bucket.bytes > 0
+          ? `${formatBytes(bucket.bytes)}${bucket.hasUnknownSizes ? '+' : ''}`
+          : (bucket.count > 0 ? 'size not reported' : '0 B');
+        const rows = bucket.entries.map((entry) => ({
+          label: entry.label,
+          title: entry.url,
+          meta: entry.bytes !== null ? formatBytes(entry.bytes) : (entry.contentType || 'Cached'),
+        }));
+        nodes.push(makeCacheSection(
+          `Browser cache · ${bucket.name}`,
+          `${bucket.count} file${bucket.count === 1 ? '' : 's'} · ${sizeLabel}`,
+          rows.length ? makeCacheList(rows) : makeEmptyNote('This cache store is empty.'),
+        ));
+      }
+    }
+
+    if (details.localDisk?.available) {
+      const entries = details.localDisk.entries ?? [];
+      const rows = entries.map((entry) => {
+        const date = entry.modified ? new Date(entry.modified).toLocaleDateString() : '';
+        return {
+          label: entry.path,
+          title: `${details.localDisk.path}/${entry.path}`,
+          meta: date ? `${formatBytes(entry.bytes)} · ${date}` : formatBytes(entry.bytes),
+        };
+      });
+      nodes.push(makeCacheSection(
+        `Local disk folder · ${details.localDisk.path}`,
+        details.localDisk.exists ? `${details.localDisk.files} file${details.localDisk.files === 1 ? '' : 's'} · ${formatBytes(details.localDisk.bytes)}` : 'Clean',
+        rows.length ? makeCacheList(rows) : makeEmptyNote('The legacy local cache folder does not exist or is empty.'),
+      ));
+    } else {
+      nodes.push(makeCacheSection(
+        'Local disk folder',
+        'Not connected',
+        makeEmptyNote('Run the app with Start-LocalTTSStudio.bat, npm run dev, or npm run preview to inspect node_modules/.cache/localtts.'),
+      ));
+    }
+
+    const otherRows = [
+      ...details.indexedDatabases.map((name) => ({ label: `IndexedDB: ${name}`, meta: 'DB' })),
+      ...details.localStorageItems.map((item) => ({ label: `localStorage: ${item.key}`, meta: formatBytes(item.bytes) })),
+      ...details.sessionStorageItems.map((item) => ({ label: `sessionStorage: ${item.key}`, meta: formatBytes(item.bytes) })),
+    ];
+    if (otherRows.length > 0) {
+      nodes.push(makeCacheSection('Other browser storage', `${otherRows.length} item${otherRows.length === 1 ? '' : 's'}`, makeCacheList(otherRows)));
+    }
+
+    const footnote = makeEmptyNote(
+      'Exported WAV, ZIP, and project .json files are never listed or deleted. Browser HTTP cache entries for Piper and original Malayalam MMS cannot be enumerated by web apps.',
+    );
+    nodes.push(footnote);
+
+    body.replaceChildren(...nodes);
+  } catch (error) {
+    body.replaceChildren(makeEmptyNote(`Could not inspect caches: ${error.message}`));
+  } finally {
+    refreshBtn.disabled = false;
+  }
+}
+
+const cacheDialog = $('#cache-dialog');
+$('#view-cache').addEventListener('click', () => {
+  if (!cacheDialog.open) cacheDialog.showModal();
+  renderCacheDetailsDialog();
+});
+$('#cache-dialog-close').addEventListener('click', () => cacheDialog.close());
+$('#cache-dialog-refresh').addEventListener('click', renderCacheDetailsDialog);
+cacheDialog.addEventListener('click', (event) => {
+  if (event.target === cacheDialog) cacheDialog.close();
+});
+$('#cache-dialog-clear').addEventListener('click', () => $('#clear-cache').click());
+
+$('#clear-cache').addEventListener('click', async () => {
+  if (state.busy) return;
+  const confirmed = window.confirm(
+    'Force clear all Local TTS Studio caches?\n\n'
+    + 'This will remove:\n'
+    + '• Downloaded browser model caches (Kokoro, Supertonic, Ninada, MMS)\n'
+    + '• Loaded models and unexported audio/batch clips in memory\n'
+    + '• Legacy local disk cache (node_modules/.cache/localtts) if present\n\n'
+    + 'Your saved WAV, ZIP, and project files will NOT be deleted.',
+  );
+  if (!confirmed) return;
+  progressArea.classList.remove('hidden');
+  progressBar.style.width = '30%';
+  setBusy(true);
+  setStatus('Force clearing all caches and temporary audio…');
+  try {
+    const outcome = await clearAllCaches({ disposeMemory: disposeLoadedMemory });
+    progressBar.style.width = '100%';
+    const cleared = [];
+    if (outcome.deletedCaches > 0) cleared.push(`${outcome.deletedCaches} browser cache store${outcome.deletedCaches === 1 ? '' : 's'}`);
+    if (outcome.deletedDatabases > 0) cleared.push(`${outcome.deletedDatabases} IndexedDB database${outcome.deletedDatabases === 1 ? '' : 's'}`);
+    if (outcome.clearedStorageKeys > 0) cleared.push(`${outcome.clearedStorageKeys} storage key${outcome.clearedStorageKeys === 1 ? '' : 's'}`);
+    if (outcome.localDiskResult.removedFiles > 0) {
+      cleared.push(`${formatBytes(outcome.localDiskResult.removedBytes)} from ${outcome.localDiskResult.path || 'node_modules/.cache/localtts'}`);
+    }
+    if (outcome.errors.length > 0 || outcome.failedCaches > 0) {
+      const detail = outcome.errors.join(' ');
+      setStatus(`Cache partially cleared. ${detail || `${outcome.failedCaches} browser cache store(s) could not be deleted.`}`, 'warning');
+    } else if (cleared.length > 0) {
+      setStatus(`Force cleared: ${cleared.join(', ')}, and all in-memory models and audio.`, 'success');
+    } else {
+      setStatus('Cleared in-memory models and audio. No disk or browser caches remained.', 'success');
+    }
+  } catch (error) {
+    setStatus(`Could not clear cache: ${error.message}`, 'error');
+  } finally {
+    setBusy(false);
+    await refreshCacheSummary();
+    if (cacheDialog.open) await renderCacheDetailsDialog();
+  }
+});
+
+refreshCacheSummary();
 
 async function generateTakes(items, batch) {
   if (state.busy) return;
@@ -920,6 +1240,7 @@ async function generateTakes(items, batch) {
     setStatus(error.message || 'Speech generation failed. Check your internet connection for the first model download.', 'error');
   } finally {
     setBusy(false);
+    refreshCacheSummary();
   }
 }
 
