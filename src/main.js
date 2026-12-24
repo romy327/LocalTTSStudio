@@ -1,6 +1,8 @@
 import { KokoroTTS } from 'kokoro-js';
 import { pipeline } from '@huggingface/transformers';
 import JSZip from 'jszip';
+import { createSelectPicker, enhanceSelect } from './voicePicker.js';
+import { encodeMp3 } from './mp3.js';
 import { clearPiperCache, generatePiper, getActivePiperVoice, loadPiper } from './piper.js';
 import { clearAllCaches, formatBytes, getCacheDetails, inspectCaches } from './cache.js';
 import { loadMalayalam } from './malayalam.js';
@@ -97,8 +99,8 @@ And the best part? You can make every line sound like your own. Let's get starte
         <div class="control-caption">Insert <code>[pause=500]</code> for half a second of silence anywhere in a line.</div>
         <div class="controls">
           <div class="control-block">
-            <label for="model">MODEL</label>
-            <div class="select-wrap"><select id="model">
+            <label id="model-label" for="model-trigger">MODEL</label>
+            <div class="select-wrap voice-picker model-picker"><select id="model" hidden>
               <option value="kokoro">Kokoro 82M</option>
               <option value="piper">Piper British English</option>
               <option value="supertonic">Supertonic 2</option>
@@ -108,12 +110,21 @@ And the best part? You can make every line sound like your own. Let's get starte
               <optgroup label="Indic languages">
                 ${Object.entries(indicModels).map(([locale, { name }]) => `<option value="${locale}">${name}</option>`).join('')}
               </optgroup>
-            </select><span class="select-chevron" aria-hidden="true">⌄</span></div>
+            </select>
+              <button type="button" id="model-trigger" class="voice-picker-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="model-list" aria-labelledby="model-label model-selection"><span id="model-selection"></span></button>
+              <div id="model-list" class="voice-picker-list" role="listbox" aria-labelledby="model-label" hidden></div>
+            </div>
             <div id="model-caption" class="control-caption"></div>
           </div>
           <div class="control-block voice-block">
-            <label for="voice">VOICE</label>
-            <div class="select-wrap"><span class="voice-dot">●</span><select id="voice"></select><span class="select-chevron">⌄</span></div>
+            <label id="voice-label" for="voice-trigger">VOICE</label>
+            <div class="select-wrap voice-picker">
+              <span class="voice-dot" aria-hidden="true">●</span>
+              <select id="voice" hidden></select>
+              <button type="button" id="voice-trigger" class="voice-picker-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="voice-list" aria-labelledby="voice-label voice-selection"><span id="voice-selection"></span></button>
+              <div id="voice-list" class="voice-picker-list" role="listbox" aria-labelledby="voice-label" hidden></div>
+            </div>
+
             <div id="voice-caption" class="control-caption">British English · Female</div>
           </div>
           <div class="control-block speed-block">
@@ -122,9 +133,24 @@ And the best part? You can make every line sound like your own. Let's get starte
             <div id="speed-caption" class="range-labels"><span>Slower</span><span>Faster</span></div>
           </div>
           <div class="control-block format-block">
-            <label>OUTPUT</label>
-            <div class="format-value"><span class="wave-icon">♫</span><span id="output-format">WAV · 24 kHz</span></div>
-            <div class="control-caption">Uncompressed mono audio</div>
+            <label for="output-type">OUTPUT FORMAT</label>
+            <div class="select-wrap">
+              <select id="output-type"><option value="wav">WAV</option><option value="mp3">MP3</option></select>
+            </div>
+            <div id="mp3-quality-block" class="control-block hidden">
+              <label for="mp3-bitrate">MP3 QUALITY</label>
+              <div class="select-wrap">
+                <select id="mp3-bitrate">
+                  <option value="64">64 kb/s</option>
+                  <option value="96">96 kb/s</option>
+                  <option value="128" selected>128 kb/s</option>
+                  <option value="192">192 kb/s</option>
+                  <option value="256">256 kb/s</option>
+                  <option value="320">320 kb/s</option>
+                </select>
+              </div>
+            </div>
+            <div id="output-format" class="control-caption">WAV · 24 kHz mono</div>
           </div>
         </div>
 
@@ -171,7 +197,7 @@ And the best part? You can make every line sound like your own. Let's get starte
           <div class="advanced-grid">
             <div class="control-block hidden" id="language-block">
               <label for="language">LANGUAGE</label>
-              <div class="select-wrap"><select id="language"><option value="en">English</option><option value="ko">Korean</option><option value="es">Spanish</option><option value="pt">Portuguese</option><option value="fr">French</option></select><span class="select-chevron" aria-hidden="true">⌄</span></div>
+              <div class="select-wrap"><select id="language"><option value="en">English</option><option value="ko">Korean</option><option value="es">Spanish</option><option value="pt">Portuguese</option><option value="fr">French</option></select></div>
             </div>
             <div class="control-block hidden" id="quality-block">
               <div class="label-line"><label for="quality">SYNTHESIS STEPS</label><output id="quality-value" class="value-chip" for="quality">5</output></div>
@@ -301,8 +327,11 @@ $('#clear-reference').addEventListener('click', clearReference);
 player.addEventListener('play', () => referencePlayer.pause());
 referencePlayer.addEventListener('play', () => player.pause());
 const voiceSelect = $('#voice');
+const syncVoicePicker = createSelectPicker(voiceSelect, $('#voice-trigger'), $('#voice-list'));
 const modelSelect = $('#model');
+const syncModelPicker = createSelectPicker(modelSelect, $('#model-trigger'), $('#model-list'));
 const speedInput = $('#speed');
+for (const select of document.querySelectorAll('select:not([hidden])')) enhanceSelect(select);
 
 function getVoiceCatalog(model) {
   if (model === 'google') {
@@ -332,10 +361,18 @@ function getSampleRate(model, voice) {
 }
 
 function updateVoiceCaption() {
+  syncVoicePicker();
+  syncModelPicker();
   const model = modelSelect.value;
   const voice = getVoiceCatalog(model).find((item) => item.id === voiceSelect.value);
   $('#voice-caption').textContent = [voice.locale, voice.accent, voice.kind].filter(Boolean).join(' · ');
-  $('#output-format').textContent = `WAV · ${(Number($('#export-rate').value) || getSampleRate(model, voice.id)) / 1000} kHz`;
+  const { format, bitrate } = exportOptions();
+  $('#mp3-quality-block').classList.toggle('hidden', format !== 'mp3');
+  $('#output-format').textContent = format === 'mp3'
+    ? `MP3 · ${bitrate} kb/s mono`
+    : `WAV · ${(Number($('#export-rate').value) || getSampleRate(model, voice.id)) / 1000} kHz mono`;
+  $('#download span').textContent = `Download ${format.toUpperCase()}`;
+  if (currentTake) $('#result-title').textContent = `${currentTake.name}.${format}`;
   const isMms = Boolean(indicModels[model] && voice.id === 'default');
   const hasVariation = model === 'piper' || Boolean(indicModels[model] && !isMms);
   $('#variation-block').classList.toggle('hidden', !hasVariation);
@@ -429,7 +466,17 @@ voiceSelect.addEventListener('change', () => {
   updateVoiceCaption();
 });
 updateModelControls();
-$('#export-rate').addEventListener('change', updateVoiceCaption);
+for (const id of ['export-rate', 'output-type', 'mp3-bitrate']) {
+  $(`#${id}`).addEventListener('change', updateVoiceCaption);
+}
+
+function exportOptions() {
+  return { format: $('#output-type').value, bitrate: Number($('#mp3-bitrate').value) };
+}
+
+async function exportBlob(wav, { format, bitrate }) {
+  return format === 'mp3' ? encodeMp3(wav, bitrate) : wav;
+}
 
 async function updateGoogleConnection(action, body) {
   const status = $('#google-status');
@@ -780,11 +827,11 @@ function showSingle(blob, label, settings) {
     : settings.voice === 'default' ? 'Fixed pace' : `${settings.speed.toFixed(2)}×`;
   const cast = settings.secondVoice ? `${voice.name} + ${settings.secondVoice}` : voice.name;
   const description = settings.secondVoice ? `${cast} · ${pace}` : `${cast} · ${pace} · ${settings.pause} ms extra sentence pause`;
-  currentTake = { blob, description };
+  currentTake = { blob, description, name: label.replace(/\.wav$/i, '') };
   $('#take-details').textContent = description;
   state.currentUrl = URL.createObjectURL(blob);
   player.src = state.currentUrl;
-  $('#result-title').textContent = label;
+  $('#result-title').textContent = `${currentTake.name}.${exportOptions().format}`;
   result.classList.remove('hidden');
   result.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -889,6 +936,7 @@ function renderBatch() {
     button.disabled = state.busy;
     if (row.blob) button.textContent = 'Regenerate line';
     button.addEventListener('click', () => generateTakes([row], true));
+    enhanceSelect(voice);
     return card;
   }));
 }
@@ -901,6 +949,7 @@ function setBusy(busy) {
   $('#clear-cache').disabled = busy;
   $('#cache-dialog-clear').disabled = busy;
   modelSelect.disabled = busy;
+  syncModelPicker();
   $('#google-disconnect').disabled = busy;
   $('#google-load-sample').disabled = busy;
   if (state.mode === 'batch') renderBatch();
@@ -1260,13 +1309,14 @@ $('#export-approved').addEventListener('click', async () => {
   setBusy(true);
   progressArea.classList.remove('hidden');
   try {
+    const options = exportOptions();
     const zip = new JSZip();
     const names = new Set();
     for (const row of approved) {
       let name = row.name;
       for (let suffix = 2; names.has(name.toLowerCase()); suffix++) name = `${row.name}-${suffix}`;
       names.add(name.toLowerCase());
-      zip.file(`${name}.wav`, row.blob);
+      zip.file(`${name}.${options.format}`, await exportBlob(row.blob, options));
     }
     await saveFile('tts-approved.zip', await zip.generateAsync({ type: 'blob' }));
     setStatus(`Exported ${approved.length} approved clip(s).`, 'success');
@@ -1277,7 +1327,7 @@ $('#export-approved').addEventListener('click', async () => {
   }
 });
 
-const projectControls = ['speed', 'language', 'google-style', 'google-second-voice', 'quality', 'variation', 'rhythm', 'pause', 'presence', 'normalize', 'dictionary', 'export-rate', 'trim-silence'];
+const projectControls = ['speed', 'language', 'google-style', 'google-second-voice', 'quality', 'variation', 'rhythm', 'pause', 'presence', 'normalize', 'dictionary', 'export-rate', 'trim-silence', 'output-type', 'mp3-bitrate'];
 modelSelect.addEventListener('change', () => { if (state.mode === 'batch') renderBatch(); });
 voiceSelect.addEventListener('change', () => { if (state.mode === 'batch') renderBatch(); });
 
@@ -1342,7 +1392,8 @@ $('#project-file').addEventListener('change', async (event) => {
     updateModelControls();
     for (const id of projectControls) {
       const field = $(`#${id}`);
-      const value = project.controls[id] ?? (id.startsWith('google-') ? '' : undefined);
+      const fallback = { 'output-type': 'wav', 'mp3-bitrate': '128' }[id];
+      const value = project.controls[id] ?? fallback ?? (id.startsWith('google-') ? '' : undefined);
       if (field.type === 'checkbox') field.checked = value === true;
       else if (typeof value === 'string') {
         if (field.tagName === 'SELECT' && !Array.from(field.options).some((option) => option.value === value)) continue;
@@ -1370,11 +1421,18 @@ $('#project-file').addEventListener('change', async (event) => {
 });
 
 downloadButton.addEventListener('click', async () => {
+  if (!currentTake || state.busy || downloadButton.disabled) return;
+  const take = currentTake;
+  const options = exportOptions();
+  downloadButton.disabled = true;
+  progressArea.classList.remove('hidden');
   try {
-    if (!player.src) return;
-    const blob = await (await fetch(player.src)).blob();
-    await saveFile(`${safeName($('#result-title').textContent.replace(/\.wav$/i, ''))}.wav`, blob);
+    if (options.format === 'mp3') setStatus('Encoding MP3…');
+    await saveFile(`${safeName(take.name)}.${options.format}`, await exportBlob(take.blob, options));
+    setStatus(`Exported ${options.format.toUpperCase()}.`, 'success');
   } catch (error) {
     setStatus(`Download failed: ${error.message}`, 'error');
+  } finally {
+    downloadButton.disabled = false;
   }
 });
